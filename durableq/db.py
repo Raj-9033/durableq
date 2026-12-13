@@ -1,0 +1,23 @@
+"""Postgres connection pool. Every queue operation is explicit SQL over these connections."""
+
+import os
+
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+DEFAULT_URL = "postgresql://durableq:durableq@localhost:5433/durableq"
+
+
+def database_url() -> str:
+    return os.environ.get("DATABASE_URL", DEFAULT_URL)
+
+
+def make_pool(min_size: int = 1, max_size: int = 10) -> ConnectionPool:
+    """Rows come back as dicts so callers read row["status"], not row[5]."""
+    return ConnectionPool(
+        database_url(),
+        min_size=min_size,
+        max_size=max_size,
+        kwargs={"row_factory": dict_row},
+        open=True,
+    )

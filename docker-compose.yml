@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: durableq
+      POSTGRES_PASSWORD: durableq
+      POSTGRES_DB: durableq
+    ports: ["5433:5432"]  # 5433 on the host: avoids clashing with a local Postgres
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U durableq"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: .
+    command: alembic upgrade head
+    environment: &env
+      DATABASE_URL: postgresql://durableq:durableq@db:5432/durableq
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    build: .
+    environment: *env
+    ports: ["8000:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
