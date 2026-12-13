@@ -119,9 +119,11 @@ def machine() -> str:
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                             capture_output=True, text=True).stdout.strip()
     with psycopg.connect(f"{SERVER}/durableq") as c:
-        pg = c.execute("SHOW server_version").fetchone()[0]
+        pg = c.execute("SHOW server_version").fetchone()[0].split()[0]
+        max_conn = c.execute("SHOW max_connections").fetchone()[0]
     return (f"- Machine: {cpu}, {mem:.0f} GiB RAM, macOS {platform.mac_ver()[0]}\n"
-            f"- Postgres {pg} in Docker Desktop ({docker}), default config\n"
+            f"- Postgres {pg} in Docker Desktop ({docker}), default config except"
+            f" max_connections={max_conn}\n"
             f"- Python {platform.python_version()}; workers and API run on the host\n"
             f"- Git commit: `{commit}`; run at {datetime.now(UTC):%Y-%m-%d %H:%M} UTC")
 

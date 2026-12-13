@@ -4,6 +4,9 @@
 services:
   db:
     image: postgres:16
+    # Each worker holds up to concurrency+3 connections (pool + LISTEN); 8 benchmark workers
+    # plus a 4-process API exceed the default of 100.
+    command: postgres -c max_connections=200
     environment:
       POSTGRES_USER: durableq
       POSTGRES_PASSWORD: durableq
