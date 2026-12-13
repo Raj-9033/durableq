@@ -6,3 +6,5 @@ __pycache__/
 data/
 node_modules/
 dist/
+bench/.out/
+chaos/.worker.log
