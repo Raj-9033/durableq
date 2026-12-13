@@ -1,6 +1,11 @@
-"""Handlers the worker runs: `python -m durableq.worker --handlers examples.app`."""
+"""Everything the worker and scheduler need:
+    python -m durableq.worker --handlers examples.app
+    python -m durableq.scheduler --app examples.app run
+Importing the DAG modules registers their DAGs."""
 
 from durableq import queue as q
+from durableq.dag import run_task
+from examples import demo_dag, nyc_taxi_etl  # noqa: F401 (registers DAGs)
 from examples.fake_llm_jobs import fake_llm
 
 
@@ -15,4 +20,4 @@ def effect(job, pool):
     return {"ok": True}
 
 
-HANDLERS = {"noop": noop, "effect": effect, "fake_llm": fake_llm}
+HANDLERS = {"noop": noop, "effect": effect, "fake_llm": fake_llm, "dag_task": run_task}

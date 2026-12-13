@@ -6,6 +6,8 @@ the same time without stepping on each other, so there is no single reaper to ke
 
 from psycopg import Connection
 
+from durableq.dag import settle_run
+
 _REAP = """
 WITH expired AS (
     SELECT id FROM jobs
@@ -37,4 +39,7 @@ def reap(conn: Connection, limit: int = 1000) -> list[dict]:
     """Requeue (with backoff) or dead-letter jobs whose lease has expired.
     Returns the affected jobs."""
     with conn.transaction():
-        return conn.execute(_REAP, dict(limit=limit)).fetchall()
+        reaped = conn.execute(_REAP, dict(limit=limit)).fetchall()
+        for run_id in {r["dag_run_id"] for r in reaped if r["status"] == "dead"} - {None}:
+            settle_run(conn, run_id)  # a dead task fails its DAG run
+        return reaped

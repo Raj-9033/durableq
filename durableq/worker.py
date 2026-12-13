@@ -28,24 +28,15 @@ from concurrent.futures import ThreadPoolExecutor
 import psycopg
 from psycopg_pool import ConnectionPool
 
+from durableq import dag, ratelimit
 from durableq import queue as q
-from durableq import ratelimit
 from durableq.db import database_url, make_pool
+from durableq.queue import Permanent, Retry  # noqa: F401 (handlers import them from here)
 from durableq.reaper import reap
 
 log = logging.getLogger("durableq.worker")
 
 Handler = Callable[[dict, ConnectionPool], dict | None]
-
-
-class Retry(Exception):
-    def __init__(self, message: str, after: float | None = None):
-        super().__init__(message)
-        self.after = after
-
-
-class Permanent(Exception):
-    pass
 
 
 class Worker:
@@ -151,8 +142,10 @@ class Worker:
             self._record_failure(job, e)
             return
         try:
-            with self.pool.connection() as conn:
+            with self.pool.connection() as conn, conn.transaction():
                 q.complete(conn, job, self.id, result)
+                if job["dag_run_id"]:
+                    dag.on_task_succeeded(conn, job)  # same transaction as the completion
         except q.LeaseLost:
             log.warning("job %s: lease lost before completion, result discarded", job["id"])
 
@@ -182,10 +175,12 @@ class Worker:
 
     def _record_failure(self, job: dict, e: Exception) -> None:
         try:
-            with self.pool.connection() as conn:
-                q.fail(conn, job, self.id, f"{type(e).__name__}: {e}",
-                       retryable=not isinstance(e, Permanent),
-                       retry_in=getattr(e, "after", None))
+            with self.pool.connection() as conn, conn.transaction():
+                row = q.fail(conn, job, self.id, f"{type(e).__name__}: {e}",
+                             retryable=not isinstance(e, Permanent),
+                             retry_in=getattr(e, "after", None))
+                if row["dag_run_id"] and row["status"] in ("failed", "dead"):
+                    dag.settle_run(conn, row["dag_run_id"])
         except q.LeaseLost:
             log.warning("job %s: lease lost before recording failure", job["id"])
 

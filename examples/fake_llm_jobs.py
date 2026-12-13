@@ -19,23 +19,32 @@ PROMPTS = [
 ]
 
 
-def fake_llm(job, pool):
-    """Payload: prompt, cost (tokens, also charged to the provider budget), and optional
-    knobs for tests: latency [lo, hi] seconds, p429, p500, retry_after."""
-    p = job["payload"]
-    time.sleep(random.uniform(*p.get("latency", (0.05, 0.8))))
+def call_fake_llm(prompt: str, cost: int, *, latency=(0.05, 0.8), p429=0.05, p500=0.03,
+                  retry_after=2.0) -> dict:
+    """One simulated completion call. Raises like a real client would."""
+    time.sleep(random.uniform(*latency))
     roll = random.random()
-    if roll < p.get("p429", 0.05):
-        raise Retry("429 Too Many Requests (fake-llm)", after=p.get("retry_after", 2.0))
-    if roll < p.get("p429", 0.05) + p.get("p500", 0.03):
+    if roll < p429:
+        raise Retry("429 Too Many Requests (fake-llm)", after=retry_after)
+    if roll < p429 + p500:
         raise RuntimeError("500 Internal Server Error (fake-llm)")
-    completion = int(p["cost"] * random.uniform(0.2, 0.4))
+    completion = int(cost * random.uniform(0.2, 0.4))
     return {
         "model": "fake-llm-1",
-        "prompt_tokens": p["cost"] - completion,
+        "prompt_tokens": cost - completion,
         "completion_tokens": completion,
-        "text": f"[fake completion] {p['prompt'][:60]}",
+        "text": f"[fake completion] {prompt[:60]}",
     }
+
+
+_KNOBS = ("latency", "p429", "p500", "retry_after")
+
+
+def fake_llm(job, pool):
+    """Handler. Payload: prompt, cost (tokens, also charged to the provider budget), and
+    optional test knobs: latency [lo, hi] seconds, p429, p500, retry_after."""
+    p = job["payload"]
+    return call_fake_llm(p["prompt"], p["cost"], **{k: p[k] for k in _KNOBS if k in p})
 
 
 def enqueue_demo(conn, n: int = 20) -> list[dict]:

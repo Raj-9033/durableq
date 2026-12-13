@@ -28,6 +28,18 @@ class LeaseLost(Exception):
     """This worker no longer owns the job (lease expired and it may have been re-claimed)."""
 
 
+class Retry(Exception):
+    """Raise from a handler to retry after `after` seconds (default: backoff with jitter)."""
+
+    def __init__(self, message: str, after: float | None = None):
+        super().__init__(message)
+        self.after = after
+
+
+class Permanent(Exception):
+    """Raise from a handler for errors retrying can't fix: the job goes to failed."""
+
+
 _ENQUEUE = """
 WITH ins AS (
     INSERT INTO jobs (queue, kind, payload, priority, max_attempts, run_at,
