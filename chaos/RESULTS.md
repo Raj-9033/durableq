@@ -17,11 +17,11 @@ a fresh one starts. Lease: 2 s, heartbeat every lease/3, reaper every 0.5 s,
 | Jobs enqueued | 5,000 |
 | Workers (threads each) | 4 (8) |
 | Workers SIGKILLed mid-run | 28 |
-| Run time | 52.2 s |
-| Leases expired (jobs recovered by the reaper) | 79 |
-| Jobs delivered more than once | 79 |
-| Total attempts | 5,079 |
-| **Duplicate effects prevented by idempotency keys** | 20 |
+| Run time | 52.9 s |
+| Leases expired (jobs recovered by the reaper) | 80 |
+| Jobs delivered more than once | 80 |
+| Total attempts | 5,080 |
+| **Duplicate effects prevented by idempotency keys** | 18 |
 | Succeeded | 5,000 |
 | Dead-lettered | 0 |
 | **Lost** (stuck in queued/running) | 0 |
@@ -43,4 +43,4 @@ delivery), and the second write was a no-op because of the unique idempotency ke
 - Machine: Apple M4 Pro, 24 GiB RAM, macOS 26.3.1
 - Postgres 16.16 in Docker Desktop (8 CPUs, 11.7 GiB), default config except max_connections=200
 - Python 3.12.12; workers and API run on the host
-- Git commit: `380f941`; run at 2026-12-13 19:01 UTC
+- Git commit: `80441e8`; run at 2026-12-13 19:07 UTC

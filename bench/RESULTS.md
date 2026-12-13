@@ -11,9 +11,9 @@ uv run python -m bench.run --jobs 20000 --workers 1,4,8 --concurrency 8 --vus 50
 
 | Worker processes | Handler threads total | Completed jobs/sec | Claim p50 (ms) | Claim p95 (ms) | k6 enqueue req/s | k6 enqueue p95 (ms) |
 |---|---|---|---|---|---|---|
-| 1 | 8 | 1,752 | 1.40 | 2.62 | 1,725 | 47.2 |
-| 4 | 32 | 2,854 | 3.44 | 7.30 | 1,755 | 42.7 |
-| 8 | 64 | 3,339 | 5.90 | 13.56 | 1,952 | 31.8 |
+| 1 | 8 | 1,601 | 1.49 | 2.83 | 1,728 | 39.0 |
+| 4 | 32 | 2,442 | 3.84 | 9.02 | 1,687 | 40.4 |
+| 8 | 64 | 2,679 | 7.11 | 17.77 | 1,727 | 38.2 |
 
 - **Completed jobs/sec** = jobs / (last `finished_at` - first claim), from database timestamps.
 - **Claim latency** = time of one claim statement (`FOR UPDATE SKIP LOCKED`, batch of up to
@@ -28,19 +28,19 @@ uv run python -m bench.run --jobs 20000 --workers 1,4,8 --concurrency 8 --vus 50
 
 | Worker processes | Run | Jobs/sec | Claim p95 (ms) | Drain seconds |
 |---|---|---|---|---|
-| 1 | 1 | 1,752 | 2.62 | 11.42 |
-| 1 | 2 | 1,715 | 2.66 | 11.66 |
-| 1 | 3 | 1,813 | 2.37 | 11.03 |
-| 4 | 1 | 2,821 | 7.30 | 7.09 |
-| 4 | 2 | 2,854 | 7.38 | 7.01 |
-| 4 | 3 | 2,980 | 7.00 | 6.71 |
-| 8 | 1 | 3,339 | 13.56 | 5.99 |
-| 8 | 2 | 3,324 | 13.61 | 6.02 |
-| 8 | 3 | 3,362 | 13.51 | 5.95 |
+| 1 | 1 | 1,601 | 2.83 | 12.49 |
+| 1 | 2 | 1,691 | 2.70 | 11.83 |
+| 1 | 3 | 1,521 | 3.03 | 13.15 |
+| 4 | 1 | 2,559 | 8.07 | 7.81 |
+| 4 | 2 | 2,338 | 9.14 | 8.55 |
+| 4 | 3 | 2,442 | 9.02 | 8.19 |
+| 8 | 1 | 2,689 | 17.77 | 7.44 |
+| 8 | 2 | 2,679 | 17.70 | 7.46 |
+| 8 | 3 | 2,661 | 17.94 | 7.52 |
 
 ## Environment
 
 - Machine: Apple M4 Pro, 24 GiB RAM, macOS 26.3.1
 - Postgres 16.16 in Docker Desktop (8 CPUs, 11.7 GiB), default config except max_connections=200
 - Python 3.12.12; workers and API run on the host
-- Git commit: `380f941`; run at 2026-12-13 19:00 UTC
+- Git commit: `80441e8`; run at 2026-12-13 19:06 UTC
