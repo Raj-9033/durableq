@@ -12,12 +12,13 @@ def database_url() -> str:
     return os.environ.get("DATABASE_URL", DEFAULT_URL)
 
 
-def make_pool(min_size: int = 1, max_size: int = 10) -> ConnectionPool:
-    """Rows come back as dicts so callers read row["status"], not row[5]."""
+def make_pool(min_size: int = 1, max_size: int = 10, autocommit: bool = False) -> ConnectionPool:
+    """Rows come back as dicts so callers read row["status"], not row[5].
+    autocommit=True: each queue function's own transaction commits when it returns."""
     return ConnectionPool(
         database_url(),
         min_size=min_size,
         max_size=max_size,
-        kwargs={"row_factory": dict_row},
+        kwargs={"row_factory": dict_row, "autocommit": autocommit},
         open=True,
     )

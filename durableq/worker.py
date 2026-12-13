@@ -26,9 +26,10 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
+from prometheus_client import start_http_server
 from psycopg_pool import ConnectionPool
 
-from durableq import dag, ratelimit
+from durableq import dag, metrics, ratelimit
 from durableq import queue as q
 from durableq.db import database_url, make_pool
 from durableq.queue import Permanent, Retry  # noqa: F401 (handlers import them from here)
@@ -110,7 +111,9 @@ class Worker:
 
     def _claim(self, n: int) -> list[dict]:
         with self.pool.connection() as conn:
+            started = time.perf_counter()
             jobs = q.claim(conn, self.id, queue=self.queue, n=n, lease_seconds=self.lease_seconds)
+            metrics.CLAIM_LATENCY.labels(self.queue).observe(time.perf_counter() - started)
         with self._lock:
             for job in jobs:
                 self._inflight[job["id"]] = job
@@ -137,7 +140,12 @@ class Worker:
                 raise Permanent(f"no handler for kind {job['kind']!r}")
             if not self._within_budget(job):
                 return
-            result = handler(job, self.pool)
+            started = time.perf_counter()
+            try:
+                result = handler(job, self.pool)
+            finally:
+                metrics.JOB_DURATION.labels(job["queue"], job["kind"]).observe(
+                    time.perf_counter() - started)
         except Exception as e:
             self._record_failure(job, e)
             return
@@ -146,6 +154,7 @@ class Worker:
                 q.complete(conn, job, self.id, result)
                 if job["dag_run_id"]:
                     dag.on_task_succeeded(conn, job)  # same transaction as the completion
+            metrics.record_outcome(job, "succeeded")
         except q.LeaseLost:
             log.warning("job %s: lease lost before completion, result discarded", job["id"])
 
@@ -167,6 +176,7 @@ class Worker:
                 # A little jitter so deferred jobs don't all wake at the same instant.
                 q.defer(conn, job, self.id, wait * random.uniform(1.0, 1.2),
                         f"rate budget: {provider}")
+            metrics.RATE_LIMITED.labels(provider).inc()
         except ValueError as e:  # cost larger than the whole bucket: can never run
             raise Permanent(str(e)) from e
         except q.LeaseLost:
@@ -181,6 +191,7 @@ class Worker:
                              retry_in=getattr(e, "after", None))
                 if row["dag_run_id"] and row["status"] in ("failed", "dead"):
                     dag.settle_run(conn, row["dag_run_id"])
+            metrics.record_outcome(job, row["status"])
         except q.LeaseLost:
             log.warning("job %s: lease lost before recording failure", job["id"])
 
@@ -207,6 +218,10 @@ class Worker:
         try:
             with self.pool.connection() as conn:
                 reaped = reap(conn)
+            for job in reaped:
+                metrics.LEASES_EXPIRED.labels(job["queue"]).inc()
+                if job["status"] == "dead":
+                    metrics.record_outcome(job, "dead")
             if reaped:
                 log.info("reaped %d expired leases", len(reaped))
         except Exception:
@@ -220,10 +235,14 @@ def main() -> None:
     p.add_argument("--concurrency", type=int, default=4)
     p.add_argument("--lease", type=float, default=30.0, help="lease seconds")
     p.add_argument("--reap-every", type=float, default=5.0)
+    p.add_argument("--metrics-port", type=int, default=int(os.environ.get("METRICS_PORT", 0)),
+                   help="serve Prometheus metrics on this port (0 = off)")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     handlers = importlib.import_module(args.handlers).HANDLERS
+    if args.metrics_port:
+        start_http_server(args.metrics_port)
     worker = Worker(handlers, queue=args.queue, concurrency=args.concurrency,
                     lease_seconds=args.lease, reap_every=args.reap_every)
     for sig in (signal.SIGTERM, signal.SIGINT):

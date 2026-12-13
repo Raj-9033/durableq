@@ -21,6 +21,8 @@ from datetime import datetime
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from durableq import metrics
+
 NOTIFY_CHANNEL = "durableq"
 
 
@@ -85,6 +87,9 @@ def enqueue(
         if job:
             # Delivered to listening workers only when this transaction commits.
             conn.execute("SELECT pg_notify(%s, %s)", (NOTIFY_CHANNEL, queue))
+            # ponytail: counted before the caller's commit; a rolled-back enqueue is rare
+            # (it happens only if an enclosing transaction fails) and would over-count by one.
+            metrics.ENQUEUED.labels(queue, kind).inc()
             return job, True
         # Conflict: the row exists (ON CONFLICT waited for any in-flight insert to commit).
         job = conn.execute(

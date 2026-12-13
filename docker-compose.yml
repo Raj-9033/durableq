@@ -1,3 +1,6 @@
+# Local stack:            docker compose up --build
+# With Prometheus+Grafana: docker compose --profile monitoring up --build
+#   API http://localhost:8000   Grafana http://localhost:3000 (anonymous viewer)
 services:
   db:
     image: postgres:16
@@ -17,6 +20,9 @@ services:
     command: alembic upgrade head
     environment: &env
       DATABASE_URL: postgresql://durableq:durableq@db:5432/durableq
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      DATA_DIR: /app/data
     depends_on:
       db: { condition: service_healthy }
 
@@ -24,8 +30,41 @@ services:
     build: .
     environment: *env
     ports: ["8000:8000"]
-    depends_on:
+    depends_on: &migrated
       migrate: { condition: service_completed_successfully }
+
+  worker:
+    build: .
+    command: python -m durableq.worker --handlers examples.app --concurrency 4
+    environment:
+      <<: *env
+      METRICS_PORT: "9100"
+    volumes: [./data:/app/data]  # ETL output lands in ./data on the host
+    deploy: { replicas: 2 }
+    depends_on: *migrated
+
+  scheduler:
+    build: .
+    command: python -m durableq.scheduler --app examples.app run
+    environment: *env
+    depends_on: *migrated
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: [monitoring]
+    volumes: [./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: [monitoring]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/durableq-dashboard.json:/var/lib/grafana/dashboards/durableq.json:ro
+    ports: ["3000:3000"]
 
 volumes:
   pgdata:
