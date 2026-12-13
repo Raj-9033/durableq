@@ -5,6 +5,9 @@ tests never touches the dev database.
 """
 
 import os
+import threading
+import time
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 import psycopg
@@ -14,6 +17,7 @@ from alembic.config import Config
 from psycopg.rows import dict_row
 
 from durableq.db import database_url
+from durableq.worker import Worker
 
 _base = database_url()
 _parts = urlsplit(_base)
@@ -44,3 +48,32 @@ def clean(migrated):
 def conn():
     with connect() as c:
         yield c
+
+
+def wait_until(predicate, timeout: float = 10.0, every: float = 0.05):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(every)
+    raise AssertionError("condition not met in time")
+
+
+@contextmanager
+def running_worker(handlers, **kwargs):
+    """A real Worker on a background thread, stopped (gracefully) at the end."""
+    kwargs.setdefault("poll_seconds", 0.1)
+    worker = Worker(handlers, **kwargs)
+    thread = threading.Thread(target=worker.run)
+    thread.start()
+    try:
+        yield worker
+    finally:
+        worker.stopping.set()
+        thread.join(timeout=10)
+        worker.pool.close()
+
+
+def count(sql: str, *params) -> int:
+    with connect() as c:
+        return c.execute(sql, params).fetchone()["n"]

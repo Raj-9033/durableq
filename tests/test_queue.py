@@ -87,7 +87,7 @@ def test_concurrent_enqueue_same_key_creates_one_job():
 def test_complete(conn):
     q.enqueue(conn, "k")
     [job] = q.claim(conn, "w1")
-    done = q.complete(conn, job["id"], "w1", {"answer": 42})
+    done = q.complete(conn, job, "w1", {"answer": 42})
     assert done["status"] == "succeeded" and done["result"] == {"answer": 42}
     events = conn.execute(
         "SELECT type FROM job_events WHERE job_id = %s ORDER BY id", (job["id"],)
@@ -99,16 +99,16 @@ def test_complete_by_non_owner_is_rejected(conn):
     q.enqueue(conn, "k")
     [job] = q.claim(conn, "w1")
     with pytest.raises(q.LeaseLost):
-        q.complete(conn, job["id"], "w2")
+        q.complete(conn, job, "w2")
     assert conn.execute("SELECT status FROM jobs").fetchone()["status"] == "running"
 
 
 def test_fail_retries_then_dead(conn):
     q.enqueue(conn, "k", max_attempts=2)
     [job] = q.claim(conn, "w1")
-    assert q.fail(conn, job["id"], "w1", "boom")["status"] == "queued"
+    assert q.fail(conn, job, "w1", "boom", retry_in=0)["status"] == "queued"
     [job] = q.claim(conn, "w1")
-    dead = q.fail(conn, job["id"], "w1", "boom again")
+    dead = q.fail(conn, job, "w1", "boom again")
     assert dead["status"] == "dead" and dead["attempts"] == 2 and dead["last_error"] == "boom again"
     assert conn.execute("SELECT count(*) n FROM dead_letter_jobs").fetchone()["n"] == 1
 
@@ -116,5 +116,5 @@ def test_fail_retries_then_dead(conn):
 def test_permanent_failure_skips_retries(conn):
     q.enqueue(conn, "k", max_attempts=5)
     [job] = q.claim(conn, "w1")
-    failed = q.fail(conn, job["id"], "w1", "bad input", retryable=False)
+    failed = q.fail(conn, job, "w1", "bad input", retryable=False)
     assert failed["status"] == "failed" and failed["attempts"] == 1

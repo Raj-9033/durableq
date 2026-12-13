@@ -1,13 +1,19 @@
-"""Core queue operations: enqueue, claim, complete, fail.
-
-Every function takes a psycopg connection and runs inside `conn.transaction()`.
-If the caller already opened a transaction, ours becomes a savepoint inside it,
-so callers can combine operations atomically (e.g. write a side effect + complete).
+"""Core queue operations. Every function takes a psycopg connection and runs inside
+`conn.transaction()`: if the caller already opened a transaction, ours becomes a
+savepoint inside it, so callers can combine operations atomically.
 
 Job lifecycle:
     queued --claim--> running --complete--> succeeded
-                         |--fail(retryable)--> queued  (or dead when attempts are used up)
+                         |--fail(retryable)--> queued, after backoff (or dead when out of attempts)
                          |--fail(permanent)--> failed  (no retry: bad input, bug, ...)
+                         |--defer-----------> queued, attempt refunded (rate budget short)
+                         |--lease expires---> queued / dead   (reaper.py)
+    dead | failed --replay--> queued
+
+Fencing: a claim returns the job with its `attempts` value. That (lease_owner, attempts)
+pair is the fencing token. Every later write by the worker (heartbeat, complete, fail,
+defer) matches on it, so a worker whose lease expired (a "zombie") can't overwrite a job
+that was re-claimed, not even by another thread of the same process.
 """
 
 from datetime import datetime
@@ -15,9 +21,11 @@ from datetime import datetime
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+NOTIFY_CHANNEL = "durableq"
+
 
 class LeaseLost(Exception):
-    """This worker no longer owns the job (lease expired and someone else may have it)."""
+    """This worker no longer owns the job (lease expired and it may have been re-claimed)."""
 
 
 _ENQUEUE = """
@@ -63,6 +71,8 @@ def enqueue(
     with conn.transaction():
         job = conn.execute(_ENQUEUE, params).fetchone()
         if job:
+            # Delivered to listening workers only when this transaction commits.
+            conn.execute("SELECT pg_notify(%s, %s)", (NOTIFY_CHANNEL, queue))
             return job, True
         # Conflict: the row exists (ON CONFLICT waited for any in-flight insert to commit).
         job = conn.execute(
@@ -109,13 +119,51 @@ def claim(
         ).fetchall()
 
 
-# Fencing: every write by a worker is conditioned on still owning the lease.
-_COMPLETE = """
+_FENCE = (
+    "id = %(id)s AND lease_owner = %(worker)s AND attempts = %(attempt)s AND status = 'running'"
+)
+
+
+def _fenced(conn: Connection, sql: str, job: dict, worker: str, **params) -> dict:
+    """Run a fenced UPDATE ... RETURNING; no row back means we lost the lease."""
+    with conn.transaction():
+        row = conn.execute(
+            sql, dict(id=job["id"], worker=worker, attempt=job["attempts"], **params)
+        ).fetchone()
+        if row is None:
+            raise LeaseLost(job["id"])
+        return row
+
+
+_HEARTBEAT = """
+UPDATE jobs
+SET lease_expires_at = now() + make_interval(secs => %(lease)s), last_heartbeat_at = now()
+FROM unnest(%(ids)s::uuid[], %(attempts)s::int[]) AS mine(id, attempt)
+WHERE jobs.id = mine.id AND jobs.attempts = mine.attempt
+  AND jobs.lease_owner = %(worker)s AND jobs.status = 'running'
+RETURNING jobs.id
+"""
+
+
+def heartbeat(conn: Connection, worker: str, jobs: list[dict], lease_seconds: float = 30) -> set:
+    """Extend the leases of all of this worker's in-flight jobs in one statement.
+    Returns the ids still owned; any job missing from it has been lost."""
+    if not jobs:
+        return set()
+    params = dict(
+        lease=lease_seconds, worker=worker,
+        ids=[j["id"] for j in jobs], attempts=[j["attempts"] for j in jobs],
+    )
+    with conn.transaction():
+        return {r["id"] for r in conn.execute(_HEARTBEAT, params)}
+
+
+_COMPLETE = f"""
 WITH upd AS (
     UPDATE jobs
     SET status = 'succeeded', result = %(result)s, lease_expires_at = NULL,
         finished_at = now(), updated_at = now()
-    WHERE id = %(id)s AND lease_owner = %(worker)s AND status = 'running'
+    WHERE {_FENCE}
     RETURNING *
 ), ev AS (
     INSERT INTO job_events (job_id, type) SELECT id, 'succeeded' FROM upd
@@ -124,37 +172,32 @@ SELECT * FROM upd
 """
 
 
-def complete(conn: Connection, job_id, worker: str, result: dict | None = None) -> dict:
+def complete(conn: Connection, job: dict, worker: str, result: dict | None = None) -> dict:
     """Mark succeeded. Raises LeaseLost if this worker no longer owns the job,
     which also rolls back anything the caller did in the same transaction."""
-    with conn.transaction():
-        job = conn.execute(
-            _COMPLETE, dict(id=job_id, worker=worker, result=Jsonb(result))
-        ).fetchone()
-        if job is None:
-            raise LeaseLost(job_id)
-        return job
+    return _fenced(conn, _COMPLETE, job, worker, result=Jsonb(result))
 
 
-_FAIL = """
+_FAIL = f"""
 WITH upd AS (
     UPDATE jobs
     SET status = CASE
             WHEN NOT %(retryable)s THEN 'failed'
             WHEN attempts >= max_attempts THEN 'dead'
             ELSE 'queued' END,
-        run_at = now() + make_interval(secs => %(retry_in)s),
+        run_at = now() + make_interval(
+            secs => COALESCE(%(retry_in)s::float8, dq_backoff(attempts))),
         last_error = %(error)s,
         lease_owner = NULL, lease_expires_at = NULL,
         finished_at = CASE WHEN NOT %(retryable)s OR attempts >= max_attempts
                            THEN now() END,
         updated_at = now()
-    WHERE id = %(id)s AND lease_owner = %(worker)s AND status = 'running'
+    WHERE {_FENCE}
     RETURNING *
 ), ev AS (
     INSERT INTO job_events (job_id, type, detail)
-    SELECT id, CASE status WHEN 'queued' THEN 'retry' ELSE status END,
-           jsonb_build_object('error', last_error, 'attempt', attempts)
+    SELECT id, CASE status WHEN 'queued' THEN 'retry_scheduled' ELSE status END,
+           jsonb_build_object('error', last_error, 'attempt', attempts, 'run_at', run_at)
     FROM upd
 )
 SELECT * FROM upd
@@ -163,21 +206,80 @@ SELECT * FROM upd
 
 def fail(
     conn: Connection,
-    job_id,
+    job: dict,
     worker: str,
     error: str,
     *,
     retryable: bool = True,
-    retry_in: float = 0,
+    retry_in: float | None = None,
 ) -> dict:
-    """Record a failure. Retryable errors go back to the queue after `retry_in` seconds
-    (or to dead when out of attempts); permanent errors go straight to failed.
-    Raises LeaseLost if this worker no longer owns the job."""
+    """Record a failure. A retryable error goes back to the queue after `retry_in` seconds
+    (default: exponential backoff with full jitter), or to dead when out of attempts.
+    A permanent error goes straight to failed. Raises LeaseLost if we no longer own the job."""
+    return _fenced(
+        conn, _FAIL, job, worker, error=error[:2000], retryable=retryable, retry_in=retry_in
+    )
+
+
+_DEFER = f"""
+WITH upd AS (
+    UPDATE jobs
+    SET status = 'queued', attempts = attempts - 1,
+        run_at = now() + make_interval(secs => %(seconds)s),
+        lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
+    WHERE {_FENCE}
+    RETURNING *
+), ev AS (
+    INSERT INTO job_events (job_id, type, detail)
+    SELECT id, 'deferred', jsonb_build_object('reason', %(reason)s::text, 'run_at', run_at)
+    FROM upd
+)
+SELECT * FROM upd
+"""
+
+
+def defer(conn: Connection, job: dict, worker: str, seconds: float, reason: str) -> dict:
+    """Put a claimed job back without running it and refund the attempt the claim used.
+    For "not now" situations that aren't the job's fault, like an empty rate budget."""
+    return _fenced(conn, _DEFER, job, worker, seconds=seconds, reason=reason)
+
+
+_REPLAY = """
+WITH upd AS (
+    UPDATE jobs
+    SET status = 'queued', attempts = 0, run_at = now(), finished_at = NULL, updated_at = now()
+    WHERE id = %(id)s AND status IN ('dead', 'failed')
+    RETURNING *
+), ev AS (
+    INSERT INTO job_events (job_id, type) SELECT id, 'replayed' FROM upd
+), run AS (
+    -- A replayed DAG task reopens its run so the run can still finish.
+    UPDATE dag_runs SET status = 'running', finished_at = NULL
+    WHERE id = (SELECT dag_run_id FROM upd)
+)
+SELECT * FROM upd
+"""
+
+
+def replay(conn: Connection, job_id) -> dict | None:
+    """Send a dead (or permanently failed) job back to the queue with a fresh attempt budget.
+    Returns None if the job isn't dead/failed."""
     with conn.transaction():
-        job = conn.execute(
-            _FAIL,
-            dict(id=job_id, worker=worker, error=error, retryable=retryable, retry_in=retry_in),
-        ).fetchone()
-        if job is None:
-            raise LeaseLost(job_id)
+        job = conn.execute(_REPLAY, dict(id=job_id)).fetchone()
+        if job:
+            conn.execute("SELECT pg_notify(%s, %s)", (NOTIFY_CHANNEL, job["queue"]))
         return job
+
+
+def record_effect(conn: Connection, key: str, job_id, data: dict | None = None) -> bool:
+    """Write a side effect at most once per key. Returns False if it already existed.
+
+    At-least-once delivery means a handler can run more than once for the same job; keying
+    the effect on the job's idempotency key makes the *effect* happen exactly once."""
+    with conn.transaction():
+        cur = conn.execute(
+            "INSERT INTO side_effects (idempotency_key, job_id, data) VALUES (%s, %s, %s)"
+            " ON CONFLICT (idempotency_key) DO NOTHING",
+            (key, job_id, Jsonb(data or {})),
+        )
+        return cur.rowcount == 1

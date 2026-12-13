@@ -1,0 +1,201 @@
+"""Worker process: claims jobs, runs handlers in a thread pool, heartbeats leases, reaps.
+
+    python -m durableq.worker --handlers examples.app --concurrency 4
+
+A handler is `fn(job: dict, pool) -> dict | None`. What it raises decides what happens:
+    Retry("msg", after=s)  -> retry after s seconds (default: backoff with jitter)
+    Permanent("msg")       -> failed, no retries
+    any other exception    -> retry with backoff, dead once max_attempts is used up
+"""
+
+import argparse
+import importlib
+import logging
+import os
+import signal
+import socket
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
+import psycopg
+from psycopg_pool import ConnectionPool
+
+from durableq import queue as q
+from durableq.db import database_url, make_pool
+from durableq.reaper import reap
+
+log = logging.getLogger("durableq.worker")
+
+Handler = Callable[[dict, ConnectionPool], dict | None]
+
+
+class Retry(Exception):
+    def __init__(self, message: str, after: float | None = None):
+        super().__init__(message)
+        self.after = after
+
+
+class Permanent(Exception):
+    pass
+
+
+class Worker:
+    def __init__(
+        self,
+        handlers: dict[str, Handler],
+        *,
+        pool: ConnectionPool | None = None,
+        queue: str = "default",
+        concurrency: int = 4,
+        lease_seconds: float = 30.0,
+        poll_seconds: float = 1.0,
+        reap_every: float = 5.0,
+        worker_id: str | None = None,
+    ):
+        self.handlers = handlers
+        self.queue = queue
+        self.concurrency = concurrency
+        self.lease_seconds = lease_seconds
+        self.poll_seconds = poll_seconds
+        self.reap_every = reap_every
+        self.id = worker_id or f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        # +2: one connection for the claim loop, one for the heartbeat thread.
+        self.pool = pool or make_pool(max_size=concurrency + 2)
+        self.stopping = threading.Event()
+        self._inflight: dict = {}
+        self._lock = threading.Lock()
+        self._slot_freed = threading.Event()
+
+    # ---- main loop -------------------------------------------------------------------
+
+    def run(self) -> None:
+        log.info("worker %s started (queue=%s, concurrency=%d)", self.id, self.queue,
+                 self.concurrency)
+        threading.Thread(target=self._heartbeat_loop, daemon=True).start()
+        # LISTEN needs its own autocommit connection that stays open.
+        with (
+            ThreadPoolExecutor(self.concurrency) as executor,
+            psycopg.connect(database_url(), autocommit=True) as listener,
+        ):
+            listener.execute(f"LISTEN {q.NOTIFY_CHANNEL}")
+            next_reap = 0.0
+            while not self.stopping.is_set():
+                if time.monotonic() >= next_reap:
+                    self._reap()
+                    next_reap = time.monotonic() + self.reap_every
+                free = self.concurrency - len(self._inflight)
+                jobs = self._claim(free) if free else []
+                for job in jobs:
+                    executor.submit(self._run, job)
+                if free and len(jobs) == free:
+                    continue  # got a full batch, there may be more waiting
+                if len(jobs) < free:
+                    # Queue looks empty: sleep until an enqueue NOTIFY, or poll as a fallback
+                    # (a NOTIFY can be missed, e.g. while reconnecting, and future run_at
+                    # jobs become ready without any NOTIFY).
+                    for _ in listener.notifies(timeout=self.poll_seconds, stop_after=1):
+                        pass
+                else:
+                    self._slot_freed.wait(self.poll_seconds)  # all slots busy
+                    self._slot_freed.clear()
+        # Leaving the executor block waits for in-flight jobs: a graceful shutdown.
+        log.info("worker %s stopped", self.id)
+
+    def _claim(self, n: int) -> list[dict]:
+        with self.pool.connection() as conn:
+            jobs = q.claim(conn, self.id, queue=self.queue, n=n, lease_seconds=self.lease_seconds)
+        with self._lock:
+            for job in jobs:
+                self._inflight[job["id"]] = job
+        return jobs
+
+    def _run(self, job: dict) -> None:
+        try:
+            self.process(job)
+        except Exception:
+            # E.g. the database went away. The lease will expire and the reaper retries it.
+            log.exception("job %s: could not record outcome", job["id"])
+        finally:
+            with self._lock:
+                self._inflight.pop(job["id"], None)
+            self._slot_freed.set()
+
+    # ---- one job ---------------------------------------------------------------------
+
+    def process(self, job: dict) -> None:
+        """Run one claimed job and record the outcome (fenced)."""
+        try:
+            handler = self.handlers.get(job["kind"])
+            if handler is None:
+                raise Permanent(f"no handler for kind {job['kind']!r}")
+            result = handler(job, self.pool)
+        except Exception as e:
+            self._record_failure(job, e)
+            return
+        try:
+            with self.pool.connection() as conn:
+                q.complete(conn, job, self.id, result)
+        except q.LeaseLost:
+            log.warning("job %s: lease lost before completion, result discarded", job["id"])
+
+    def _record_failure(self, job: dict, e: Exception) -> None:
+        try:
+            with self.pool.connection() as conn:
+                q.fail(conn, job, self.id, f"{type(e).__name__}: {e}",
+                       retryable=not isinstance(e, Permanent),
+                       retry_in=getattr(e, "after", None))
+        except q.LeaseLost:
+            log.warning("job %s: lease lost before recording failure", job["id"])
+
+    # ---- background duties -----------------------------------------------------------
+
+    def _heartbeat_loop(self) -> None:
+        while True:
+            time.sleep(self.lease_seconds / 3)  # renew well before expiry
+            with self._lock:
+                jobs = list(self._inflight.values())
+            if not jobs:
+                continue
+            try:
+                with self.pool.connection() as conn:
+                    owned = q.heartbeat(conn, self.id, jobs, self.lease_seconds)
+                for job in jobs:
+                    if job["id"] not in owned and job["id"] in self._inflight:
+                        log.warning("job %s: lease lost (handler result will be rejected)",
+                                    job["id"])
+            except Exception:
+                log.exception("heartbeat failed")
+
+    def _reap(self) -> None:
+        try:
+            with self.pool.connection() as conn:
+                reaped = reap(conn)
+            if reaped:
+                log.info("reaped %d expired leases", len(reaped))
+        except Exception:
+            log.exception("reap failed")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Run a DurableQ worker.")
+    p.add_argument("--handlers", default="examples.app", help="module with a HANDLERS dict")
+    p.add_argument("--queue", default="default")
+    p.add_argument("--concurrency", type=int, default=4)
+    p.add_argument("--lease", type=float, default=30.0, help="lease seconds")
+    p.add_argument("--reap-every", type=float, default=5.0)
+    args = p.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    handlers = importlib.import_module(args.handlers).HANDLERS
+    worker = Worker(handlers, queue=args.queue, concurrency=args.concurrency,
+                    lease_seconds=args.lease, reap_every=args.reap_every)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: worker.stopping.set())
+    worker.run()
+
+
+if __name__ == "__main__":
+    main()
