@@ -1,0 +1,13 @@
+# Automatic HTTPS (Let's Encrypt) for $DOMAIN, proxied to the API.
+{$DOMAIN} {
+	encode gzip
+
+	# Metrics are scraped inside the Docker network (Alloy); don't serve them publicly.
+	handle /metrics {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy api:8000
+	}
+}

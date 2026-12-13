@@ -1,0 +1,25 @@
+// Grafana Alloy: scrape the API and every worker replica, remote-write to Grafana Cloud.
+discovery.dns "workers" {
+  names = ["worker"]
+  type  = "A"
+  port  = 9100
+}
+
+prometheus.scrape "durableq" {
+  targets = concat(
+    [{"__address__" = "api:8000", "job" = "api"}],
+    discovery.dns.workers.targets,
+  )
+  scrape_interval = "15s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.remote_write "grafana_cloud" {
+  endpoint {
+    url = sys.env("GRAFANA_CLOUD_PROM_URL")
+    basic_auth {
+      username = sys.env("GRAFANA_CLOUD_PROM_USER")
+      password = sys.env("GRAFANA_CLOUD_API_KEY")
+    }
+  }
+}

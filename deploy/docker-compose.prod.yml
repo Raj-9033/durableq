@@ -1,0 +1,84 @@
+# Production stack for one small VM (e.g. Oracle Cloud Always Free, ARM).
+#   cd deploy && cp .env.example .env && $EDITOR .env
+#   docker compose -f docker-compose.prod.yml up -d --build
+# See deploy/README.md for the full walkthrough.
+name: durableq
+
+x-app: &app
+  build: ..
+  restart: unless-stopped
+  environment: &env
+    DATABASE_URL: postgresql://durableq:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/durableq
+    ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN}
+    CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
+    DATA_DIR: /app/data
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: durableq
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: durableq
+    volumes: [pgdata:/var/lib/postgresql/data]  # no published port: only the stack can reach it
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U durableq"]
+      interval: 5s
+      retries: 30
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: alembic upgrade head
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    <<: *app
+    # Trust X-Forwarded-For from Caddy so the per-IP demo limit sees real client IPs.
+    # The API port is not published, so only Caddy can send it these headers.
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips=*
+
+  worker:
+    <<: *app
+    command: python -m durableq.worker --handlers examples.app --concurrency 4
+    environment:
+      <<: *env
+      METRICS_PORT: "9100"
+    volumes: [etldata:/app/data]
+    deploy: { replicas: 2 }
+
+  scheduler:
+    <<: *app
+    command: python -m durableq.scheduler --app examples.app run
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api]
+
+  # Optional: ship metrics to Grafana Cloud (free tier). Enable with --profile monitoring.
+  alloy:
+    image: grafana/alloy:latest
+    profiles: [monitoring]
+    restart: unless-stopped
+    command: run /etc/alloy/config.alloy
+    environment:
+      GRAFANA_CLOUD_PROM_URL: ${GRAFANA_CLOUD_PROM_URL:-}
+      GRAFANA_CLOUD_PROM_USER: ${GRAFANA_CLOUD_PROM_USER:-}
+      GRAFANA_CLOUD_API_KEY: ${GRAFANA_CLOUD_API_KEY:-}
+    volumes: [./config.alloy:/etc/alloy/config.alloy:ro]
+
+volumes:
+  pgdata:
+  etldata:
+  caddy_data:
