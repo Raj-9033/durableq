@@ -2,6 +2,10 @@
 
     python -m durableq.worker --handlers examples.app --concurrency 4
 
+A job whose payload has "provider" and "cost" first takes `cost` tokens from that provider's
+budget (ratelimit.py). If the budget is short, the job is deferred until the tokens will be
+there, and the attempt is refunded: waiting for budget isn't a failure.
+
 A handler is `fn(job: dict, pool) -> dict | None`. What it raises decides what happens:
     Retry("msg", after=s)  -> retry after s seconds (default: backoff with jitter)
     Permanent("msg")       -> failed, no retries
@@ -12,6 +16,7 @@ import argparse
 import importlib
 import logging
 import os
+import random
 import signal
 import socket
 import threading
@@ -24,6 +29,7 @@ import psycopg
 from psycopg_pool import ConnectionPool
 
 from durableq import queue as q
+from durableq import ratelimit
 from durableq.db import database_url, make_pool
 from durableq.reaper import reap
 
@@ -104,6 +110,13 @@ class Worker:
         # Leaving the executor block waits for in-flight jobs: a graceful shutdown.
         log.info("worker %s stopped", self.id)
 
+    def stop(self) -> None:
+        """Stop claiming, let in-flight jobs finish, and exit run(). The NOTIFY wakes the
+        loop if it is asleep in LISTEN (it also wakes other workers, which is harmless)."""
+        self.stopping.set()
+        with self.pool.connection() as conn:
+            conn.execute("SELECT pg_notify(%s, '')", (q.NOTIFY_CHANNEL,))
+
     def _claim(self, n: int) -> list[dict]:
         with self.pool.connection() as conn:
             jobs = q.claim(conn, self.id, queue=self.queue, n=n, lease_seconds=self.lease_seconds)
@@ -131,6 +144,8 @@ class Worker:
             handler = self.handlers.get(job["kind"])
             if handler is None:
                 raise Permanent(f"no handler for kind {job['kind']!r}")
+            if not self._within_budget(job):
+                return
             result = handler(job, self.pool)
         except Exception as e:
             self._record_failure(job, e)
@@ -140,6 +155,30 @@ class Worker:
                 q.complete(conn, job, self.id, result)
         except q.LeaseLost:
             log.warning("job %s: lease lost before completion, result discarded", job["id"])
+
+    def _within_budget(self, job: dict) -> bool:
+        """Take the job's cost from its provider's budget. If it's short, defer the job
+        (attempt refunded) and return False."""
+        provider = job["payload"].get("provider")
+        if provider is None:
+            return True
+        if provider not in ratelimit.PROVIDERS:
+            raise Permanent(f"unknown provider {provider!r}")
+        cost = float(job["payload"].get("cost", 1))
+        try:
+            with self.pool.connection() as conn:
+                wait = ratelimit.take(conn, f"provider:{provider}", cost,
+                                      *ratelimit.PROVIDERS[provider])
+                if wait == 0:
+                    return True
+                # A little jitter so deferred jobs don't all wake at the same instant.
+                q.defer(conn, job, self.id, wait * random.uniform(1.0, 1.2),
+                        f"rate budget: {provider}")
+        except ValueError as e:  # cost larger than the whole bucket: can never run
+            raise Permanent(str(e)) from e
+        except q.LeaseLost:
+            log.warning("job %s: lease lost before deferring", job["id"])
+        return False
 
     def _record_failure(self, job: dict, e: Exception) -> None:
         try:

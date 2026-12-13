@@ -69,8 +69,9 @@ def running_worker(handlers, **kwargs):
     try:
         yield worker
     finally:
-        worker.stopping.set()
+        worker.stop()
         thread.join(timeout=10)
+        assert not thread.is_alive(), "worker did not stop"
         worker.pool.close()
 
 

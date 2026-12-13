@@ -1,6 +1,7 @@
 """Handlers the worker runs: `python -m durableq.worker --handlers examples.app`."""
 
 from durableq import queue as q
+from examples.fake_llm_jobs import fake_llm
 
 
 def noop(job, pool):
@@ -14,4 +15,4 @@ def effect(job, pool):
     return {"ok": True}
 
 
-HANDLERS = {"noop": noop, "effect": effect}
+HANDLERS = {"noop": noop, "effect": effect, "fake_llm": fake_llm}
