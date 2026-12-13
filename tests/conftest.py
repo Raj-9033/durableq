@@ -1,4 +1,11 @@
-"""Tests run against a real Postgres (DATABASE_URL), never mocks: the SQL is what we test."""
+"""Tests run against a real Postgres, never mocks: the SQL is what we test.
+
+They use a separate `<db>_test` database (created on demand) so TRUNCATE between
+tests never touches the dev database.
+"""
+
+import os
+from urllib.parse import urlsplit
 
 import psycopg
 import pytest
@@ -8,13 +15,32 @@ from psycopg.rows import dict_row
 
 from durableq.db import database_url
 
+_base = database_url()
+_parts = urlsplit(_base)
+_test_db = _parts.path.lstrip("/") + "_test"
+TEST_URL = _parts._replace(path="/" + _test_db).geturl()
+os.environ["DATABASE_URL"] = TEST_URL  # everything below (alembic, API pool) uses it
+
+
+def connect() -> psycopg.Connection:
+    return psycopg.connect(TEST_URL, row_factory=dict_row, autocommit=True)
+
 
 @pytest.fixture(scope="session", autouse=True)
 def migrated():
+    with psycopg.connect(_base, autocommit=True) as c:
+        if not c.execute("SELECT 1 FROM pg_database WHERE datname = %s", (_test_db,)).fetchone():
+            c.execute(f'CREATE DATABASE "{_test_db}"')
     command.upgrade(Config("alembic.ini"), "head")
+
+
+@pytest.fixture(autouse=True)
+def clean(migrated):
+    with connect() as c:
+        c.execute("TRUNCATE jobs, job_events, side_effects, rate_buckets, dag_runs CASCADE")
 
 
 @pytest.fixture
 def conn():
-    with psycopg.connect(database_url(), row_factory=dict_row, autocommit=True) as c:
+    with connect() as c:
         yield c
