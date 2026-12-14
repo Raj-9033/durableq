@@ -20,7 +20,7 @@ ordering = dags.DAG("t_ordering", schedule="@daily")
 
 def _record(ctx):
     start = time.monotonic()
-    time.sleep(0.05)
+    time.sleep(0.2)
     with order_lock:
         order_log.append((ctx.task, start, time.monotonic()))
 
@@ -108,7 +108,8 @@ def test_dependency_ordering(conn):
     assert set(when) == {"a", "b", "c", "d"}
     assert when["b"][0] >= when["a"][1] and when["c"][0] >= when["a"][1]
     assert when["d"][0] >= max(when["b"][1], when["c"][1])
-    assert abs(when["b"][0] - when["c"][0]) < 0.04  # b and c ran in parallel
+    # b and c ran in parallel: their run times overlap (independent of machine speed)
+    assert when["b"][0] < when["c"][1] and when["c"][0] < when["b"][1]
 
 
 def test_fan_in_is_enqueued_exactly_once_under_concurrency(conn):
