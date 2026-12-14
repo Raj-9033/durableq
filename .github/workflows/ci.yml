@@ -18,7 +18,7 @@ jobs:
       DATABASE_URL: postgresql://durableq:durableq@localhost:5432/durableq
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run pytest -q
