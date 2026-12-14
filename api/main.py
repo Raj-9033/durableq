@@ -44,7 +44,7 @@ async def lifespan(app: FastAPI):
     importlib.import_module(os.environ.get("APP_MODULE", "examples.app"))  # registers DAGs
     # Autocommit: every write is committed before the response goes out (a pooled
     # connection would otherwise commit only when the dependency exits).
-    app.state.pool = make_pool(max_size=10, autocommit=True)
+    app.state.pool = make_pool(max_size=10, autocommit=True, check=True)
     collector = QueueDepthCollector(app.state.pool)
     REGISTRY.register(collector)
     yield
