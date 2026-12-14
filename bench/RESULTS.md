@@ -45,4 +45,4 @@ uv run python -m bench.run --jobs 20000 --workers 1,4,8 --concurrency 8 --vus 50
 - Machine: Apple M4 Pro, 24 GiB RAM, macOS 26.3.1
 - Postgres 16.16 in Docker Desktop (8 CPUs, 11.7 GiB), default config except max_connections=200
 - Python 3.12.12; workers and API run on the host
-- Git commit: `996fa1f`; run at 2026-12-14 07:02 UTC
+- Git commit: `27fdc83`; run at 2026-12-14 07:02 UTC
