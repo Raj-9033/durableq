@@ -20,7 +20,7 @@ services:
 
   migrate:
     build: .
-    command: alembic upgrade head
+    command: python -m durableq.migrate
     environment: &env
       DATABASE_URL: postgresql://durableq:durableq@db:5432/durableq
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}

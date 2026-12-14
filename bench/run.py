@@ -39,7 +39,7 @@ def setup_db(name: str) -> str:
     with psycopg.connect(f"{SERVER}/durableq", autocommit=True) as c:
         if not c.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
             c.execute(f'CREATE DATABASE "{name}"')
-    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT, check=True,
+    subprocess.run([sys.executable, "-m", "durableq.migrate"], cwd=ROOT, check=True,
                    env={**os.environ, "DATABASE_URL": url})
     return url
 

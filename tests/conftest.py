@@ -12,18 +12,17 @@ from urllib.parse import urlsplit
 
 import psycopg
 import pytest
-from alembic import command
-from alembic.config import Config
 from psycopg.rows import dict_row
 
 from durableq.db import database_url
+from durableq.migrate import migrate
 from durableq.worker import Worker
 
 _base = database_url()
 _parts = urlsplit(_base)
 _test_db = _parts.path.lstrip("/") + "_test"
 TEST_URL = _parts._replace(path="/" + _test_db).geturl()
-os.environ["DATABASE_URL"] = TEST_URL  # everything below (alembic, API pool) uses it
+os.environ["DATABASE_URL"] = TEST_URL  # everything below (migrations, API pool) uses it
 
 
 def connect() -> psycopg.Connection:
@@ -35,7 +34,8 @@ def migrated():
     with psycopg.connect(_base, autocommit=True) as c:
         if not c.execute("SELECT 1 FROM pg_database WHERE datname = %s", (_test_db,)).fetchone():
             c.execute(f'CREATE DATABASE "{_test_db}"')
-    command.upgrade(Config("alembic.ini"), "head")
+    with psycopg.connect(TEST_URL) as c:
+        migrate(c)
 
 
 @pytest.fixture(autouse=True)

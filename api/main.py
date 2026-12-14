@@ -17,7 +17,6 @@ import ipaddress
 import logging
 import os
 import secrets
-import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -32,7 +31,7 @@ from pydantic import BaseModel, Field
 
 from durableq import dag as dags
 from durableq import queue as q
-from durableq import ratelimit, scheduler
+from durableq import ratelimit
 from durableq.db import make_pool
 from durableq.metrics import QueueDepthCollector
 
@@ -65,26 +64,11 @@ def _start_embedded(app_module, concurrency: int):
     """Start a worker and the scheduler on background threads; return a stop function."""
     if concurrency <= 0:
         return None
-    from durableq.worker import Worker  # imported here: only this mode needs it
+    from durableq import embedded  # imported here: only this mode needs it
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    worker = Worker(app_module.HANDLERS, concurrency=concurrency)
-    sched_pool, stop = make_pool(max_size=1), threading.Event()
-    threads = [threading.Thread(target=worker.run, name="worker", daemon=True),
-               threading.Thread(target=scheduler.run_loop, args=(sched_pool, 10.0, stop),
-                                name="scheduler", daemon=True)]
-    for t in threads:
-        t.start()
-
-    def shutdown() -> None:
-        stop.set()
-        worker.stop()  # in-flight jobs finish; anything cut off is re-run after its lease
-        for t in threads:
-            t.join(timeout=30)
-        worker.pool.close()
-        sched_pool.close()
-    return shutdown
+    return embedded.start(app_module.HANDLERS, concurrency)
 
 
 # max_body_size: FastAPI reads the body before running dependencies (including the admin

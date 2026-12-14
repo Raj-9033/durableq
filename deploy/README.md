@@ -138,7 +138,7 @@ Updates: `git pull && docker compose -f docker-compose.prod.yml up -d --build`. 
 
 If Oracle has no capacity:
 
-- **Database:** create a free Neon Postgres project and copy its connection string (keep `sslmode=require`). Run the migrations once from your laptop: `DATABASE_URL='<neon url>' uv run alembic upgrade head`.
+- **Database:** create a free Neon Postgres project and copy its connection string (keep `sslmode=require`). Run the migrations once from your laptop: `DATABASE_URL='<neon url>' uv run python -m durableq.migrate` (the Render start script also runs it on every boot).
 - **App:** Fly.io requires a card for its free allowance. Install `flyctl`, then from the repo root `fly launch --no-deploy` (it detects the Dockerfile). Set secrets with `fly secrets set DATABASE_URL=... ADMIN_TOKEN=... CORS_ORIGINS=...`. In `fly.toml`, define processes:
   ```toml
   [processes]

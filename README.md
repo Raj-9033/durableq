@@ -80,6 +80,15 @@ uv run ruff check .
 
 ## Usage
 
+Install it as a library into another app (the wheel contains only the `durableq` package):
+
+```bash
+uv add "durableq @ git+https://github.com/Raj-9033/durableq@v1.1.0"
+python -m durableq.migrate   # creates/upgrades DurableQ's tables in $DATABASE_URL (idempotent)
+```
+
+Or from code at startup: `durableq.migrate.migrate(conn)`. To run a worker and the scheduler inside your web process (single small instance), call `stop = durableq.embedded.start(HANDLERS, concurrency=2)` and `stop()` on shutdown.
+
 ```python
 from durableq import queue as q
 from durableq.dag import DAG
@@ -140,7 +149,7 @@ durableq/    engine: db, queue, worker, reaper, ratelimit, dag, scheduler, metri
 api/         FastAPI app
 examples/    fake LLM provider, NYC taxi ETL DAG, demo DAG, handler registry
 dashboard/   React + TypeScript + Vite
-migrations/  Alembic (raw SQL)
+durableq/sql/  schema migrations (raw SQL, applied by durableq.migrate)
 bench/ chaos/ tests/ deploy/ docs/
 ```
 
