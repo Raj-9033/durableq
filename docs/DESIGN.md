@@ -89,7 +89,7 @@ Each task run is an ordinary job, so tasks get leases, retries, fencing and the 
 
 ## 9. Limits: when not to use this
 
-- **One Postgres primary is the ceiling.** Every job costs about two write transactions (claim, complete) plus event rows. On a laptop that gave 1,601 → 2,679 jobs/s going from 1 to 8 workers, with claim p95 rising from 2.8 ms to 17.8 ms as workers contended (see [bench/RESULTS.md](../bench/RESULTS.md)). Scaling beyond that means batching completions, splitting queues across databases, or a different tool.
+- **One Postgres primary is the ceiling.** Every job costs about two write transactions (claim, complete) plus event rows. On a laptop that gave 1,336 jobs/s with 1 worker and 2,199 with 4, then no gain at 8 (2,095) while claim p95 rose from 3.6 ms to 23 ms as workers contended for the same rows (see [bench/RESULTS.md](../bench/RESULTS.md)). Scaling beyond that means batching completions, splitting queues across databases, or a different tool.
 - **Connections:** each worker holds a pool. Past a few dozen workers you need PgBouncer (transaction pooling breaks `LISTEN`, so the listener would need its own direct connection).
 - **Table growth:** finished jobs and events are kept forever. A real deployment needs a retention job (delete or partition by month).
 - **No per-tenant fairness** inside a queue: priority is strict, and a flood of urgent jobs can starve others.

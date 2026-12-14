@@ -7,16 +7,18 @@ docker compose up -d db
 uv run python -m bench.run --jobs 20000 --workers 1,4,8 --concurrency 8 --vus 50 --repeats 3
 ```
 
-## Drain throughput (median of 3 runs, 20,000 no-op jobs per run)
+## Drain throughput (median run of 3, 20,000 no-op jobs per run)
 
-| Worker processes | Handler threads total | Completed jobs/sec | Claim p50 (ms) | Claim p95 (ms) | k6 enqueue req/s | k6 enqueue p95 (ms) |
+| Worker processes | Handler threads total | Drain jobs/sec | Claim-statement p50 (ms) | Claim-statement p95 (ms) | k6 enqueue req/s | k6 enqueue p95 (ms) |
 |---|---|---|---|---|---|---|
-| 1 | 8 | 1,601 | 1.49 | 2.83 | 1,728 | 39.0 |
-| 4 | 32 | 2,442 | 3.84 | 9.02 | 1,687 | 40.4 |
-| 8 | 64 | 2,679 | 7.11 | 17.77 | 1,727 | 38.2 |
+| 1 | 8 | 1,336 | 1.85 | 3.62 | 1,186 | 72.2 |
+| 4 | 32 | 2,199 | 4.38 | 9.76 | 1,237 | 60.5 |
+| 8 | 64 | 2,095 | 9.11 | 22.96 | 1,378 | 50.3 |
 
-- **Completed jobs/sec** = jobs / (last `finished_at` - first claim), from database timestamps.
-- **Claim latency** = time of one claim statement (`FOR UPDATE SKIP LOCKED`, batch of up to
+- **Drain jobs/sec** = jobs / (last `finished_at` - first claim), from database timestamps:
+  how fast workers empty a pre-filled queue. Not end-to-end latency, and not measured while
+  enqueueing at the same time.
+- **Claim-statement latency** = time of one claim statement (`FOR UPDATE SKIP LOCKED`, batch of up to
   8), from the workers' Prometheus histograms, merged and interpolated like
   `histogram_quantile()`.
 - **Enqueue** = k6 with 50 concurrent clients calling `POST /jobs` (uvicorn, 4 processes),
@@ -28,19 +30,19 @@ uv run python -m bench.run --jobs 20000 --workers 1,4,8 --concurrency 8 --vus 50
 
 | Worker processes | Run | Jobs/sec | Claim p95 (ms) | Drain seconds |
 |---|---|---|---|---|
-| 1 | 1 | 1,601 | 2.83 | 12.49 |
-| 1 | 2 | 1,691 | 2.70 | 11.83 |
-| 1 | 3 | 1,521 | 3.03 | 13.15 |
-| 4 | 1 | 2,559 | 8.07 | 7.81 |
-| 4 | 2 | 2,338 | 9.14 | 8.55 |
-| 4 | 3 | 2,442 | 9.02 | 8.19 |
-| 8 | 1 | 2,689 | 17.77 | 7.44 |
-| 8 | 2 | 2,679 | 17.70 | 7.46 |
-| 8 | 3 | 2,661 | 17.94 | 7.52 |
+| 1 | 1 | 1,336 | 3.62 | 14.97 |
+| 1 | 2 | 1,323 | 3.42 | 15.12 |
+| 1 | 3 | 1,353 | 3.37 | 14.78 |
+| 4 | 1 | 2,199 | 9.76 | 9.10 |
+| 4 | 2 | 1,979 | 11.25 | 10.10 |
+| 4 | 3 | 2,297 | 9.56 | 8.71 |
+| 8 | 1 | 2,095 | 22.96 | 9.55 |
+| 8 | 2 | 2,033 | 23.70 | 9.84 |
+| 8 | 3 | 2,250 | 22.45 | 8.89 |
 
 ## Environment
 
 - Machine: Apple M4 Pro, 24 GiB RAM, macOS 26.3.1
 - Postgres 16.16 in Docker Desktop (8 CPUs, 11.7 GiB), default config except max_connections=200
 - Python 3.12.12; workers and API run on the host
-- Git commit: `80441e8`; run at 2026-12-13 19:06 UTC
+- Git commit: `996fa1f`; run at 2026-12-14 07:02 UTC

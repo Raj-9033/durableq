@@ -13,12 +13,12 @@ Every number here is produced by a script in this repo; see the linked files for
 
 | Test | Result |
 |---|---|
-| Throughput, 8 workers ([k6 + drain](bench/RESULTS.md)) | **2,679 jobs/sec**, claim p95 **17.8 ms** |
-| Throughput, 1 / 4 workers | 1,601 / 2,442 jobs/sec, claim p95 2.8 / 9.0 ms |
-| Enqueue over HTTP (k6, 50 clients) | ~1,700 req/s, p95 ~40 ms |
-| [Chaos](chaos/RESULTS.md): 5,000 jobs, workers `SIGKILL`ed 28 times | **0 lost, 0 duplicate side effects**; 80 jobs recovered from dead workers; 18 duplicate effects prevented by idempotency keys |
+| Drain throughput, 4 workers ([k6 + drain](bench/RESULTS.md)) | **2,199 jobs/sec**, claim-statement p95 **9.8 ms** |
+| Drain throughput, 1 / 8 workers | 1,336 / 2,095 jobs/sec, claim-statement p95 3.6 / 23.0 ms |
+| Enqueue over HTTP (k6, 50 clients) | ~1,200 req/s, p95 ~60 ms |
+| [Chaos](chaos/RESULTS.md): 5,000 jobs, workers `SIGKILL`ed 28 times | **0 lost**; 80 jobs recovered from dead workers; **14 duplicate side effects prevented** by idempotency keys |
 
-No-op jobs on an Apple M4 Pro laptop with Postgres 16 in Docker: this measures the engine's own overhead. Each configuration is the median of 3 runs. Runs within a session agree within a few percent; across sessions the laptop varied by about 20%.
+No-op jobs on an Apple M4 Pro laptop with Postgres 16 in Docker, so this measures the engine's own overhead. Each row is the median of 3 runs. Throughput stops growing after 4 workers: the single Postgres is the bottleneck (DESIGN §9). Repeats in one session vary by up to ~15%, and the laptop varied by about 20% between sessions.
 
 ## Architecture
 

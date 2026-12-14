@@ -17,30 +17,37 @@ a fresh one starts. Lease: 2 s, heartbeat every lease/3, reaper every 0.5 s,
 | Jobs enqueued | 5,000 |
 | Workers (threads each) | 4 (8) |
 | Workers SIGKILLed mid-run | 28 |
-| Run time | 52.9 s |
+| Run time | 52.4 s |
 | Leases expired (jobs recovered by the reaper) | 80 |
 | Jobs delivered more than once | 80 |
 | Total attempts | 5,080 |
-| **Duplicate effects prevented by idempotency keys** | 18 |
+| **Duplicate effects prevented by idempotency keys** | 14 |
 | Succeeded | 5,000 |
 | Dead-lettered | 0 |
 | **Lost** (stuck in queued/running) | 0 |
 | **Side effects written** | 5,000 |
 | **Duplicate side effects** | 0 |
 
-- [x] every job accounted for (succeeded or dead)
-- [x] side effects == 5000
-- [x] 0 duplicate effects
-- [x] every job has its effect
-- [x] workers really were killed mid-job (leases expired)
+- [x] every job finished within 600 s (none lost or stuck)
+- [x] every job has exactly one side effect
+- [x] crashes really happened mid-job (leases expired)
+- [x] at-least-once delivery really re-ran a finished effect (idempotency was exercised)
 
-"Duplicate effects prevented" counts jobs whose effect had already been written by an
-attempt that was then killed before it could complete; the job ran again (at-least-once
-delivery), and the second write was a no-op because of the unique idempotency key.
+How to read this:
+
+- **The liveness check can fail**: jobs still queued or running at the deadline are
+  reported as lost and the script exits 1.
+- **"Exactly one side effect" is enforced by the schema** (the idempotency key is unique),
+  so on its own it proves nothing about the queue. What the test shows is that the
+  situation it guards against really happened: "duplicate effects prevented" counts jobs
+  whose effect was already written by an attempt that was then killed before completing.
+  The job ran again (at-least-once delivery) and the second write was a no-op.
+- `SIGKILL` doesn't create zombie workers (a killed process can't write again). Fencing
+  against zombies is covered by the unit tests in `tests/test_leases.py`.
 
 ## Environment
 
 - Machine: Apple M4 Pro, 24 GiB RAM, macOS 26.3.1
 - Postgres 16.16 in Docker Desktop (8 CPUs, 11.7 GiB), default config except max_connections=200
 - Python 3.12.12; workers and API run on the host
-- Git commit: `80441e8`; run at 2026-12-13 19:07 UTC
+- Git commit: `996fa1f`; run at 2026-12-14 07:03 UTC
