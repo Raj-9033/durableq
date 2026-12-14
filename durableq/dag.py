@@ -20,7 +20,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from croniter import croniter
 from psycopg import Connection
@@ -81,8 +81,10 @@ class DAG:
 
 
 def _enqueue_task(conn: Connection, dag: DAG, run: dict, task: Task) -> None:
+    # UTC, not the DB session's time zone: in America/New_York "2024-01-01 00:00Z" would
+    # come back as 2023-12-31 19:00 and a monthly task would process December.
     payload = {"dag": dag.name, "task": task.name,
-               "logical_date": run["logical_date"].isoformat()}
+               "logical_date": run["logical_date"].astimezone(UTC).isoformat()}
     if task.provider:
         payload |= {"provider": task.provider, "cost": task.cost}
     q.enqueue(conn, "dag_task", payload, max_attempts=task.max_attempts,
@@ -128,7 +130,10 @@ def backfill(conn: Connection, dag: DAG, start: datetime, end: datetime) -> list
 
 
 def on_task_succeeded(conn: Connection, job: dict) -> None:
-    """Call inside the transaction that completed `job`: enqueue ready dependents."""
+    """Call inside the transaction that completed `job`: enqueue every task whose
+    dependencies have all succeeded. Not just `job`'s children: a sibling that finished while
+    the run was failed (before a replay) left its own children waiting. Tasks that already
+    exist are no-ops thanks to their idempotency key."""
     # Lock the run row. Two parents of the same fan-in task finishing at once would each
     # otherwise miss the other's uncommitted success and neither would enqueue the child.
     # With the lock, the second waits; under READ COMMITTED its next statement then sees
@@ -137,11 +142,13 @@ def on_task_succeeded(conn: Connection, job: dict) -> None:
                        (job["dag_run_id"],)).fetchone()
     dag = REGISTRY.get(run["dag"])
     if dag and run["status"] == "running":
-        done = {r["task_name"] for r in conn.execute(
-            "SELECT task_name FROM jobs WHERE dag_run_id = %s AND status = 'succeeded'",
-            (run["id"],))}
+        status = {r["task_name"]: r["status"] for r in conn.execute(
+            "SELECT task_name, status FROM jobs WHERE dag_run_id = %s", (run["id"],))}
+        done = {name for name, st in status.items() if st == "succeeded"}
         for task in dag.tasks.values():
-            if job["task_name"] in task.deps and set(task.deps) <= done:
+            # Skip tasks that already exist: inserting one anyway would make ON CONFLICT
+            # wait on a sibling's in-flight update while we hold the run lock (deadlock).
+            if task.name not in status and task.deps and set(task.deps) <= done:
                 _enqueue_task(conn, dag, run, task)
     settle_run(conn, job["dag_run_id"])
 

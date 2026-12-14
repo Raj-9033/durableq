@@ -11,6 +11,7 @@ ADMIN = {"Authorization": "Bearer test-token"}
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "test-token")
+    monkeypatch.setattr("api.main._stats_cache", (0.0, {}))  # no stats leaking between tests
     with TestClient(app) as c:
         yield c
 
@@ -127,3 +128,27 @@ def test_cors_only_allows_dashboard_origin(client):
     assert ok.headers["access-control-allow-origin"] == "http://localhost:5173"
     other = client.get("/healthz", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in other.headers
+
+
+def test_demo_has_a_global_cap_across_ips(client):
+    import api.main as m
+    from durableq import ratelimit
+    with m.app.state.pool.connection() as c:  # use up the global budget
+        while ratelimit.take(c, "demo:global", 1, *m.DEMO_GLOBAL_BUDGET) == 0:
+            pass
+    assert client.post("/demo/run").status_code == 429
+
+
+def test_large_bodies_are_rejected_before_auth(client):
+    big = {"kind": "noop", "payload": {"x": "a" * 100_000}}
+    assert client.post("/jobs", json=big).status_code == 413
+
+
+def test_ipv6_clients_share_a_bucket_per_64():
+    from types import SimpleNamespace
+
+    from api.main import _client_key
+    def req(host):
+        return SimpleNamespace(client=SimpleNamespace(host=host))
+    assert _client_key(req("2001:db8:1:2::1")) == _client_key(req("2001:db8:1:2:ffff::9"))
+    assert _client_key(req("203.0.113.7")) == "203.0.113.7"

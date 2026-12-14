@@ -41,7 +41,7 @@ Postgres is the only infrastructure. The queue, leases, rate limits, DAG state, 
 ## Quick start
 
 ```bash
-git clone <this repo> && cd durableq
+git clone https://github.com/Raj-9033/durableq.git && cd durableq
 docker compose up --build          # Postgres, migrations, API :8000, 2 workers, scheduler
 curl -X POST localhost:8000/demo/run
 curl localhost:8000/stats

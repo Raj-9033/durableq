@@ -9,8 +9,10 @@ Public demo safety:
 """
 
 import importlib
+import ipaddress
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
@@ -29,7 +31,12 @@ from durableq.db import make_pool
 from durableq.metrics import QueueDepthCollector
 
 Status = Literal["queued", "running", "succeeded", "failed", "dead"]
-DEMO_BUDGET = (3.0, 1 / 60)  # per IP: a burst of 3 demo runs, then one per minute
+DEMO_BUDGET = (3.0, 1 / 60)  # per client: a burst of 3 demo runs, then one per minute
+# For everyone together: a burst of 10, then one per minute. Many IPs (IPv6, proxies) can't
+# enqueue faster than the workers and the fake-llm budget drain it.
+DEMO_GLOBAL_BUDGET = (10.0, 1 / 60)
+MAX_BODY_BYTES = 64 * 1024
+STATS_TTL_SECONDS = 2.0
 
 
 @asynccontextmanager
@@ -45,7 +52,9 @@ async def lifespan(app: FastAPI):
     app.state.pool.close()
 
 
-app = FastAPI(title="DurableQ", lifespan=lifespan)
+# max_body_size: FastAPI reads the body before running dependencies (including the admin
+# check), so without a limit an anonymous client could make it buffer gigabytes.
+app = FastAPI(title="DurableQ", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:5173").split(","),
@@ -100,8 +109,22 @@ def metrics() -> Response:
     return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
+_stats_cache: tuple[float, dict] = (0.0, {})
+
+
 @app.get("/stats")
 def stats(conn: Conn) -> dict:
+    # Public and polled every 2 s by every open dashboard: serve one result per 2 s per
+    # process instead of re-running the aggregate queries for each viewer.
+    global _stats_cache
+    cached_at, cached = _stats_cache
+    if time.monotonic() - cached_at < STATS_TTL_SECONDS:
+        return cached
+    _stats_cache = (time.monotonic(), result := _compute_stats(conn))
+    return result
+
+
+def _compute_stats(conn: Connection) -> dict:
     by_status = {r["status"]: r["n"] for r in conn.execute(
         "SELECT status, count(*) AS n FROM jobs GROUP BY status")}
     # ponytail: scans jobs finished in the last 30 min without an index; add an index on
@@ -257,13 +280,25 @@ def backfill(name: str, body: BackfillIn, conn: Conn) -> list[dict]:
 
 # ---- public demo ---------------------------------------------------------------------
 
+def _client_key(request: Request) -> str:
+    """One bucket per IPv4 address, or per IPv6 /64 (one host usually controls a whole /64)."""
+    host = request.client.host if request.client else "unknown"
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if addr.version == 6:
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
+
+
 @app.post("/demo/run")
 def run_demo(request: Request, conn: Conn) -> dict:
     """Enqueue 20 simulated LLM jobs, an llm_digest DAG run and the NYC taxi ETL run."""
     from examples.fake_llm_jobs import enqueue_demo
 
-    ip = request.client.host if request.client else "unknown"
-    wait = ratelimit.take(conn, f"ip:{ip}", 1, *DEMO_BUDGET)
+    wait = (ratelimit.take(conn, "demo:global", 1, *DEMO_GLOBAL_BUDGET)
+            or ratelimit.take(conn, f"ip:{_client_key(request)}", 1, *DEMO_BUDGET))
     if wait:
         raise HTTPException(429, "demo rate limit: try again later",
                             headers={"Retry-After": str(int(wait) + 1)})

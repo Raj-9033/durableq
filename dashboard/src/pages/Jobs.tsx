@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { get, JOB_STATUSES, query, type Job, type JobEvent } from '../api'
+import { FINAL_STATUSES, get, JOB_STATUSES, query, type Job, type JobEvent } from '../api'
 import { duration, shortId, time } from '../format'
 import { Card, ErrorBox, input, Json, Loading, StatusBadge, Table, td } from '../components/ui'
 
@@ -13,6 +13,7 @@ export function Jobs() {
     queryKey: ['jobs', status, kind, cursor],
     queryFn: () => get<Job[]>(`/jobs${query({ status, kind, limit: '50', ...cursor })}`),
     refetchInterval: 2000,
+    placeholderData: keepPreviousData, // no "Loading…" flash between pages
   })
   const reset = () => setCursors([])
   const rows = jobs.data ?? []
@@ -60,8 +61,18 @@ export function Jobs() {
 }
 
 export function JobDetail({ id }: { id: string }) {
-  const job = useQuery({ queryKey: ['job', id], queryFn: () => get<Job>(`/jobs/${id}`), refetchInterval: 2000 })
-  const events = useQuery({ queryKey: ['events', id], queryFn: () => get<JobEvent[]>(`/jobs/${id}/events`), refetchInterval: 2000 })
+  const job = useQuery({
+    queryKey: ['job', id],
+    queryFn: () => get<Job>(`/jobs/${id}`),
+    // Stop polling once the job is finished (or can't be loaded).
+    refetchInterval: (q) => (q.state.error || FINAL_STATUSES.includes(q.state.data?.status ?? '') ? false : 2000),
+  })
+  const live = !job.error && !FINAL_STATUSES.includes(job.data?.status ?? '')
+  const events = useQuery({
+    queryKey: ['events', id],
+    queryFn: () => get<JobEvent[]>(`/jobs/${id}/events`),
+    refetchInterval: live ? 2000 : false,
+  })
   const j = job.data
   if (job.error) return <ErrorBox error={job.error} />
   if (!j) return <Loading />
@@ -86,6 +97,7 @@ export function JobDetail({ id }: { id: string }) {
         <Json value={j.result} />
       </Card>
       <Card title="Event timeline">
+        <ErrorBox error={events.error} />
         <ol className="relative space-y-3 border-l border-hairline pl-4">
           {(events.data ?? []).map((e) => (
             <li key={e.id}>

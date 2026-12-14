@@ -17,7 +17,6 @@ import argparse
 import json
 import os
 import platform
-import statistics
 import subprocess
 import sys
 import time
@@ -196,7 +195,9 @@ def main() -> None:
                       f"claim p95 {result['claim_p95_ms']:.2f} ms, "
                       f"enqueue {fill['req_per_s']:.0f} req/s p95 {fill['p95_ms']:.1f} ms",
                       flush=True)
-            med = {k: statistics.median(r[k] for r in runs) for k in runs[0]}
+            # Report one whole run (the median by throughput), so every number in a row
+            # comes from the same run.
+            med = sorted(runs, key=lambda r: r["jobs_per_s"])[len(runs) // 2]
             rows.append((w, med, runs))
     finally:
         api.terminate()
@@ -230,14 +231,16 @@ docker compose up -d db
 {cmd}
 ```
 
-## Drain throughput (median of {args.repeats} runs, {args.jobs:,} no-op jobs per run)
+## Drain throughput (median run of {args.repeats}, {args.jobs:,} no-op jobs per run)
 
-| Worker processes | Handler threads total | Completed jobs/sec | Claim p50 (ms) | Claim p95 (ms) | k6 enqueue req/s | k6 enqueue p95 (ms) |
+| Worker processes | Handler threads total | Drain jobs/sec | Claim-statement p50 (ms) | Claim-statement p95 (ms) | k6 enqueue req/s | k6 enqueue p95 (ms) |
 |---|---|---|---|---|---|---|
 {table}
 
-- **Completed jobs/sec** = jobs / (last `finished_at` - first claim), from database timestamps.
-- **Claim latency** = time of one claim statement (`FOR UPDATE SKIP LOCKED`, batch of up to
+- **Drain jobs/sec** = jobs / (last `finished_at` - first claim), from database timestamps:
+  how fast workers empty a pre-filled queue. Not end-to-end latency, and not measured while
+  enqueueing at the same time.
+- **Claim-statement latency** = time of one claim statement (`FOR UPDATE SKIP LOCKED`, batch of up to
   {args.concurrency}), from the workers' Prometheus histograms, merged and interpolated like
   `histogram_quantile()`.
 - **Enqueue** = k6 with {args.vus} concurrent clients calling `POST /jobs` (uvicorn, 4 processes),

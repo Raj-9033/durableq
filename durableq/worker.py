@@ -15,8 +15,8 @@ A handler is `fn(job: dict, pool) -> dict | None`. What it raises decides what h
 import argparse
 import importlib
 import logging
+import math
 import os
-import random
 import signal
 import socket
 import threading
@@ -38,6 +38,7 @@ from durableq.reaper import reap
 log = logging.getLogger("durableq.worker")
 
 Handler = Callable[[dict, ConnectionPool], dict | None]
+RESERVED_KEY = "_budget_reserved_for_attempt"
 
 
 class Worker:
@@ -81,26 +82,43 @@ class Worker:
             listener.execute(f"LISTEN {q.NOTIFY_CHANNEL}")
             next_reap = 0.0
             while not self.stopping.is_set():
-                if time.monotonic() >= next_reap:
-                    self._reap()
-                    next_reap = time.monotonic() + self.reap_every
-                free = self.concurrency - len(self._inflight)
-                jobs = self._claim(free) if free else []
-                for job in jobs:
-                    executor.submit(self._run, job)
-                if free and len(jobs) == free:
-                    continue  # got a full batch, there may be more waiting
-                if len(jobs) < free:
-                    # Queue looks empty: sleep until an enqueue NOTIFY, or poll as a fallback
-                    # (a NOTIFY can be missed, e.g. while reconnecting, and future run_at
-                    # jobs become ready without any NOTIFY).
-                    for _ in listener.notifies(timeout=self.poll_seconds, stop_after=1):
-                        pass
-                else:
-                    self._slot_freed.wait(self.poll_seconds)  # all slots busy
-                    self._slot_freed.clear()
+                try:
+                    if time.monotonic() >= next_reap:
+                        self._reap()
+                        next_reap = time.monotonic() + self.reap_every
+                    free = self.concurrency - len(self._inflight)
+                    jobs = self._claim(free) if free else []
+                    for job in jobs:
+                        executor.submit(self._run, job)
+                    if free and len(jobs) == free:
+                        continue  # got a full batch, there may be more waiting
+                    if len(jobs) < free:
+                        # Queue looks empty: sleep until an enqueue NOTIFY, or poll as a
+                        # fallback (a NOTIFY can be missed, e.g. while reconnecting, and
+                        # future run_at jobs become ready without any NOTIFY).
+                        for _ in listener.notifies(timeout=self.poll_seconds, stop_after=1):
+                            pass
+                    else:
+                        self._slot_freed.wait(self.poll_seconds)  # all slots busy
+                        self._slot_freed.clear()
+                except psycopg.Error:
+                    # Database restart or network blip: keep in-flight jobs running, back
+                    # off, and reconnect the listener. Polling covers missed NOTIFYs.
+                    log.exception("worker loop: database error, retrying")
+                    self.stopping.wait(self.poll_seconds)
+                    listener = self._reconnect_listener(listener)
         # Leaving the executor block waits for in-flight jobs: a graceful shutdown.
         log.info("worker %s stopped", self.id)
+
+    def _reconnect_listener(self, old: psycopg.Connection) -> psycopg.Connection:
+        try:
+            old.close()
+            new = psycopg.connect(database_url(), autocommit=True)
+            new.execute(f"LISTEN {q.NOTIFY_CHANNEL}")
+            return new
+        except psycopg.Error:
+            log.warning("listener reconnect failed; will retry")
+            return old
 
     def stop(self) -> None:
         """Stop claiming, let in-flight jobs finish, and exit run(). The NOTIFY wakes the
@@ -127,7 +145,10 @@ class Worker:
             log.exception("job %s: could not record outcome", job["id"])
         finally:
             with self._lock:
-                self._inflight.pop(job["id"], None)
+                # Only remove our own entry: this process may already have re-claimed the
+                # same job id (a fast retry), and that claim must keep heartbeating.
+                if self._inflight.get(job["id"]) is job:
+                    del self._inflight[job["id"]]
             self._slot_freed.set()
 
     # ---- one job ---------------------------------------------------------------------
@@ -157,25 +178,40 @@ class Worker:
             metrics.record_outcome(job, "succeeded")
         except q.LeaseLost:
             log.warning("job %s: lease lost before completion, result discarded", job["id"])
+        except Exception as e:
+            # E.g. a result that isn't JSON-serializable, or a DAG hook error. Record it as
+            # a failure now instead of leaving the job "running" until its lease expires
+            # (which would re-run the handler and lose the real error).
+            log.exception("job %s: could not record success", job["id"])
+            self._record_failure(job, e)
 
     def _within_budget(self, job: dict) -> bool:
-        """Take the job's cost from its provider's budget. If it's short, defer the job
-        (attempt refunded) and return False."""
-        provider = job["payload"].get("provider")
+        """Take the job's cost from its provider's budget. If it's short, reserve the tokens,
+        defer the job until they exist (attempt refunded) and return False. When the deferred
+        job comes back for the same attempt, its reservation is already paid."""
+        p = job["payload"]
+        provider = p.get("provider")
         if provider is None:
             return True
         if provider not in ratelimit.PROVIDERS:
             raise Permanent(f"unknown provider {provider!r}")
-        cost = float(job["payload"].get("cost", 1))
+        try:
+            cost = float(p.get("cost", 1))
+        except (TypeError, ValueError):
+            raise Permanent(f"invalid cost {p.get('cost')!r}") from None
+        if not (0 <= cost < math.inf):  # a negative cost would refill the bucket
+            raise Permanent(f"invalid cost {cost}")
+        if p.get(RESERVED_KEY) == job["attempts"]:
+            return True  # tokens were reserved when this attempt was deferred
         try:
             with self.pool.connection() as conn:
                 wait = ratelimit.take(conn, f"provider:{provider}", cost,
-                                      *ratelimit.PROVIDERS[provider])
+                                      *ratelimit.PROVIDERS[provider], reserve=True)
                 if wait == 0:
                     return True
-                # A little jitter so deferred jobs don't all wake at the same instant.
-                q.defer(conn, job, self.id, wait * random.uniform(1.0, 1.2),
-                        f"rate budget: {provider}")
+                # Defer refunds the attempt, so the next claim gets this same attempt number.
+                q.defer(conn, job, self.id, wait, f"rate budget: {provider}",
+                        mark={RESERVED_KEY: job["attempts"]})
             metrics.RATE_LIMITED.labels(provider).inc()
         except ValueError as e:  # cost larger than the whole bucket: can never run
             raise Permanent(str(e)) from e

@@ -15,7 +15,7 @@ const ICON: Record<string, string> = {
 }
 
 /** Layered DAG layout: a task's column is the length of its longest dependency chain. */
-export function DagGraph({ tasks, onSelect }: { tasks: RunTask[]; onSelect?: (t: RunTask) => void }) {
+export function DagGraph({ tasks }: { tasks: RunTask[] }) {
   const depth = new Map<string, number>()
   for (const t of tasks) depth.set(t.name, Math.max(0, ...t.deps.map((d) => (depth.get(d) ?? 0) + 1)))
   const columns: RunTask[][] = []
@@ -34,7 +34,7 @@ export function DagGraph({ tasks, onSelect }: { tasks: RunTask[]; onSelect?: (t:
   return (
     <div className="overflow-x-auto">
       <svg viewBox={`-2 -2 ${width + 4} ${height + 4}`} width={width + 4} height={height + 4}
-           role="img" aria-label="Task graph with task states">
+           role="group" aria-label="Task graph with task states">
         {tasks.flatMap((t) =>
           t.deps.map((d) => {
             const a = pos.get(d)!, b = pos.get(t.name)!
@@ -46,11 +46,10 @@ export function DagGraph({ tasks, onSelect }: { tasks: RunTask[]; onSelect?: (t:
         )}
         {tasks.map((t) => {
           const p = pos.get(t.name)!
-          return (
-            <g key={t.name} transform={`translate(${p.x},${p.y})`} className={onSelect ? 'cursor-pointer' : ''}
-               onClick={() => onSelect?.(t)} tabIndex={onSelect ? 0 : undefined}
-               onKeyDown={(e) => e.key === 'Enter' && onSelect?.(t)}>
-              <title>{`${t.name}: ${t.status}`}</title>
+          const label = `${t.name}: ${t.status}`
+          const node = (
+            <g transform={`translate(${p.x},${p.y})`}>
+              <title>{label}</title>
               <rect width={NODE_W} height={NODE_H} rx={6} fill={FILL[t.status]} stroke={STROKE[t.status]}
                     strokeWidth={1.5} strokeDasharray={t.status === 'pending' ? '4 3' : undefined} />
               <text x={10} y={NODE_H / 2} dominantBaseline="middle" className="text-[12px]" fill="#191919">
@@ -58,6 +57,10 @@ export function DagGraph({ tasks, onSelect }: { tasks: RunTask[]; onSelect?: (t:
               </text>
             </g>
           )
+          // Tasks with a job are links (keyboard + screen reader); pending ones aren't focusable.
+          return t.job
+            ? <a key={t.name} href={`#/jobs/${t.job.id}`} aria-label={label} className="dag-node">{node}</a>
+            : <g key={t.name} role="img" aria-label={label}>{node}</g>
         })}
       </svg>
     </div>

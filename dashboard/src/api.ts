@@ -1,11 +1,15 @@
 // Typed client for the DurableQ API. Polling and caching come from TanStack Query.
 
-export const API_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
+// vite.config.ts refuses to build for production without VITE_API_URL, so the localhost
+// fallback only ever applies to `npm run dev`.
+export const API_URL: string = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '')
 const TOKEN_KEY = 'durableq-admin-token'
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'dead'
 export type RunStatus = 'running' | 'succeeded' | 'failed'
 export const JOB_STATUSES: JobStatus[] = ['queued', 'running', 'succeeded', 'failed', 'dead']
+export const FINAL_STATUSES: string[] = ['succeeded', 'failed', 'dead']
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface Job {
   id: string
@@ -79,16 +83,22 @@ export class ApiError extends Error {
   }
 }
 
+// sessionStorage: the token is forgotten when the tab closes (shared machines, public demo).
 export const adminToken = {
-  get: () => localStorage.getItem(TOKEN_KEY) ?? '',
-  set: (t: string) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY)),
+  get: () => sessionStorage.getItem(TOKEN_KEY) ?? '',
+  set: (t: string) => {
+    const v = t.trim()
+    if (v) sessionStorage.setItem(TOKEN_KEY, v)
+    else sessionStorage.removeItem(TOKEN_KEY)
+  },
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, init)
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
-    throw new ApiError(res.status, body.detail ?? res.statusText)
+    // FastAPI sends a string for HTTPException, a list of objects for validation errors.
+    throw new ApiError(res.status, typeof body.detail === 'string' ? body.detail : res.statusText)
   }
   return res.json()
 }

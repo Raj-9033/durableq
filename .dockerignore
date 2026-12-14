@@ -3,3 +3,8 @@
 **/__pycache__
 dashboard
 data
+**/.env
+**/.env.*
+!**/.env.example
+bench/.out
+chaos/.worker.log

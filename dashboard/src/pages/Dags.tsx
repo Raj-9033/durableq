@@ -32,7 +32,8 @@ export function DagRuns() {
           </select>
         </label>
       }>
-        <ErrorBox error={runs.error} />
+        <ErrorBox error={dags.error} />
+      <ErrorBox error={runs.error} />
         {runs.isLoading ? <Loading /> : (
           <Table head={['Run', 'DAG', 'Logical date', 'Status', 'Started', 'Took']} empty={!runs.data?.length}>
             {(runs.data ?? []).map((r) => (
@@ -53,15 +54,19 @@ export function DagRuns() {
 }
 
 export function RunDetailPage({ id }: { id: string }) {
-  const run = useQuery({ queryKey: ['run', id], queryFn: () => get<RunDetail>(`/dag-runs/${id}`), refetchInterval: 2000 })
+  const run = useQuery({
+    queryKey: ['run', id],
+    queryFn: () => get<RunDetail>(`/dag-runs/${id}`),
+    // Stop polling once the run has finished (or can't be loaded).
+    refetchInterval: (q) => (q.state.error || (q.state.data && q.state.data.status !== 'running') ? false : 2000),
+  })
   const r = run.data
   if (run.error) return <ErrorBox error={run.error} />
   if (!r) return <Loading />
-  const open = (jobId?: string) => jobId && (location.hash = `#/jobs/${jobId}`)
   return (
     <div className="space-y-4">
       <Card title={`${r.dag} · ${utc(r.logical_date)}`} actions={<StatusBadge status={r.status} />}>
-        <DagGraph tasks={r.tasks} onSelect={(t) => open(t.job?.id)} />
+        <DagGraph tasks={r.tasks} />
         <p className="mt-2 text-xs text-ink-2">Click a task to open its job. Dashed = not enqueued yet (waiting on dependencies).</p>
       </Card>
       <Card title="Tasks">

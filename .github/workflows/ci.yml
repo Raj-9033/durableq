@@ -37,3 +37,5 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - run: npm ci
       - run: npm run build  # tsc -b (strict typecheck) + vite build
+        env:
+          VITE_API_URL: https://api.example.invalid  # the build refuses to run without one

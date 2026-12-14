@@ -49,9 +49,11 @@ def tlc(tmp_path, monkeypatch):
 def _run_etl(conn):
     run, _ = dags.create_run(conn, etl.etl, JAN)
     with running_worker({"dag_task": dags.run_task}, concurrency=4):
-        wait_until(lambda: conn.execute("SELECT status FROM dag_runs WHERE id = %s",
-                                        (run["id"],)).fetchone()["status"] != "running",
-                   timeout=30)
+        def settled():
+            conn.execute("UPDATE jobs SET run_at = now() WHERE status = 'queued'")  # skip backoff
+            return conn.execute("SELECT status FROM dag_runs WHERE id = %s",
+                                (run["id"],)).fetchone()["status"] != "running"
+        wait_until(settled, timeout=30)
     return conn.execute("SELECT status FROM dag_runs WHERE id = %s",
                         (run["id"],)).fetchone()["status"]
 
@@ -73,6 +75,30 @@ def test_etl_produces_partitioned_parquet_and_correct_aggregates(conn, tlc):
     gate = conn.execute(
         "SELECT result FROM jobs WHERE task_name = 'quality_gate'").fetchone()["result"]
     assert gate["rows"] == 496 and gate["rejected_share"] == round(9 / 505, 4)
+    assert gate["raw_negative_fare_share"] == round(5 / 505, 4)
+    assert not (data / "clean/yellow/_staging/month=2024-01").exists()  # published
+
+
+def test_rerun_replaces_output_and_keeps_it_on_failure(conn, tlc):
+    source, data = tlc
+    _write_tlc_month(source)
+    assert _run_etl(conn) == "succeeded"
+    good = sorted(p.name for p in (data / "clean/yellow/month=2024-01").iterdir())
+    # A bad re-delivery of the same month fails the gate; the good output must survive.
+    conn.execute("TRUNCATE jobs, job_events, dag_runs CASCADE")
+    (data / "raw/yellow_tripdata_2024-01.parquet").unlink()
+    _write_tlc_month(source, null_passenger_share=0.3)
+    assert _run_etl(conn) == "failed"
+    assert sorted(p.name for p in (data / "clean/yellow/month=2024-01").iterdir()) == good
+
+
+def test_download_rejects_non_parquet(conn, tlc):
+    source, _ = tlc
+    source.write_text("<html>404 Not Found</html>")
+    assert _run_etl(conn) == "failed"
+    error = conn.execute("SELECT last_error FROM jobs WHERE task_name = 'download'"
+                         ).fetchone()["last_error"]
+    assert "did not return a Parquet file" in error
 
 
 def test_quality_gate_failure_fails_the_run(conn, tlc):
@@ -85,14 +111,24 @@ def test_quality_gate_failure_fails_the_run(conn, tlc):
     assert gate["status"] == "failed" and gate["attempts"] == 1  # no pointless retries
     assert "passenger_count null rate" in gate["last_error"]
     assert not (data / "reports/2024-01.json").exists()  # downstream never ran
+    assert not (data / "clean/yellow/month=2024-01").exists()  # bad data never published
 
 
-def test_quality_checks_catch_negative_fares_and_empty_tables():
+def test_quality_checks():
     con = duckdb.connect()
-    con.execute("CREATE TABLE clean (passenger_count INT, pu_zone INT, do_zone INT,"
+    con.execute("CREATE TABLE raw (passenger_count INT, PULocationID INT, DOLocationID INT,"
                 " fare_amount DOUBLE, total_amount DOUBLE)")
+    con.execute("CREATE TABLE clean (fare_amount DOUBLE, total_amount DOUBLE)")
     with pytest.raises(etl.DataQualityError, match="no rows"):
-        etl.check_quality(con, "clean", raw_rows=0)
-    con.execute("INSERT INTO clean VALUES (1, 1, 1, -5, -5), (1, 1, 1, 5, 5)")
-    with pytest.raises(etl.DataQualityError, match="1 rows with negative fare"):
-        etl.check_quality(con, "clean", raw_rows=2)
+        etl.check_quality(con, "clean", "raw")
+    # 10% of raw fares negative: over the 3% limit even though cleaning would drop them
+    con.execute("INSERT INTO raw SELECT 1, 1, 1, CASE WHEN i < 10 THEN -5 ELSE 5 END, 5"
+                " FROM range(100) t(i)")
+    con.execute("INSERT INTO clean SELECT 5, 5 FROM range(90)")
+    with pytest.raises(etl.DataQualityError, match="negative fares 10.00%"):
+        etl.check_quality(con, "clean", "raw")
+    # A negative row surviving cleaning is a bug in the cleaning step
+    con.execute("DELETE FROM raw WHERE fare_amount < 0")
+    con.execute("INSERT INTO clean VALUES (-1, -1)")
+    with pytest.raises(etl.DataQualityError, match="after cleaning"):
+        etl.check_quality(con, "clean", "raw")

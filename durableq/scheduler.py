@@ -29,17 +29,23 @@ def tick(conn: Connection, now: datetime | None = None) -> list[dict]:
     now = now or datetime.now(UTC)
     created = []
     for d in dags.REGISTRY.values():
-        if d.schedule and not d.paused:
+        if not d.schedule or d.paused:
+            continue
+        try:  # one broken DAG must not stop the others from being scheduled
             due = croniter(d.schedule, now).get_prev(datetime)
             run, new = dags.create_run(conn, d, due)
-            if new:
-                log.info("created run %s for %s @ %s", run["id"], d.name, due.isoformat())
-                created.append(run)
+        except Exception:
+            log.exception("scheduling %s failed", d.name)
+            continue
+        if new:
+            log.info("created run %s for %s @ %s", run["id"], d.name, due.isoformat())
+            created.append(run)
     return created
 
 
 def _date(s: str) -> datetime:
-    return datetime.fromisoformat(s).replace(tzinfo=UTC)
+    d = datetime.fromisoformat(s)
+    return d.astimezone(UTC) if d.tzinfo else d.replace(tzinfo=UTC)
 
 
 def main() -> None:

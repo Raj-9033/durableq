@@ -45,7 +45,7 @@ export function Overview() {
       </Card>
 
       <ErrorBox error={stats.error} />
-      {!s ? <Loading /> : (
+      {!s ? (!stats.error && <Loading />) : (
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Tile label="Queued" value={s.by_status.queued}

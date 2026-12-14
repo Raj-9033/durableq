@@ -242,6 +242,7 @@ _DEFER = f"""
 WITH upd AS (
     UPDATE jobs
     SET status = 'queued', attempts = attempts - 1,
+        payload = payload || %(mark)s,
         run_at = now() + make_interval(secs => %(seconds)s),
         lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
     WHERE {_FENCE}
@@ -255,16 +256,23 @@ SELECT * FROM upd
 """
 
 
-def defer(conn: Connection, job: dict, worker: str, seconds: float, reason: str) -> dict:
+def defer(conn: Connection, job: dict, worker: str, seconds: float, reason: str,
+          mark: dict | None = None) -> dict:
     """Put a claimed job back without running it and refund the attempt the claim used.
-    For "not now" situations that aren't the job's fault, like an empty rate budget."""
-    return _fenced(conn, _DEFER, job, worker, seconds=seconds, reason=reason)
+    For "not now" situations that aren't the job's fault, like an empty rate budget.
+    `mark` is merged into the payload (e.g. to remember a reservation)."""
+    return _fenced(conn, _DEFER, job, worker, seconds=seconds, reason=reason,
+                   mark=Jsonb(mark or {}))
 
 
 _REPLAY = """
 WITH upd AS (
     UPDATE jobs
-    SET status = 'queued', attempts = 0, run_at = now(), finished_at = NULL, updated_at = now()
+    -- attempts is part of the fencing token, so it must never go back down: a zombie from
+    -- before the replay could otherwise hold the same (owner, attempts) as a fresh claim.
+    -- Instead the budget grows: max_attempts more attempts from here.
+    SET status = 'queued', max_attempts = attempts + max_attempts, run_at = now(),
+        finished_at = NULL, updated_at = now()
     WHERE id = %(id)s AND status IN ('dead', 'failed')
     RETURNING *
 ), ev AS (
@@ -279,7 +287,8 @@ SELECT * FROM upd
 
 
 def replay(conn: Connection, job_id) -> dict | None:
-    """Send a dead (or permanently failed) job back to the queue with a fresh attempt budget.
+    """Send a dead (or permanently failed) job back to the queue with a fresh attempt budget
+    (attempts keeps counting up; max_attempts is raised).
     Returns None if the job isn't dead/failed."""
     with conn.transaction():
         job = conn.execute(_REPLAY, dict(id=job_id)).fetchone()

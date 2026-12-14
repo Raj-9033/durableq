@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { API_URL } from './api'
+import { API_URL, UUID_RE } from './api'
 import { DagRuns, RunDetailPage } from './pages/Dags'
 import { Dlq } from './pages/Dlq'
 import { JobDetail, Jobs } from './pages/Jobs'
@@ -20,9 +20,11 @@ const NAV = [['', 'Overview'], ['jobs', 'Jobs'], ['dags', 'DAG runs'], ['dlq', '
 
 export default function App() {
   const [page = '', id] = useRoute()
+  const notFound = <p className="text-sm text-ink-2">Not found. <a className="underline" href="#/">Back to overview</a></p>
+  const detail = (el: React.ReactNode) => (UUID_RE.test(id) ? el : notFound)
   const view =
-    page === 'jobs' ? (id ? <JobDetail id={id} /> : <Jobs />)
-    : page === 'dags' ? (id ? <RunDetailPage id={id} /> : <DagRuns />)
+    page === 'jobs' ? (id ? detail(<JobDetail id={id} />) : <Jobs />)
+    : page === 'dags' ? (id ? detail(<RunDetailPage id={id} />) : <DagRuns />)
     : page === 'dlq' ? <Dlq />
     : <Overview />
 

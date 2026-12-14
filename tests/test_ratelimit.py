@@ -71,7 +71,7 @@ def test_short_budget_defers_without_using_an_attempt(conn):
     ).fetchone()
     assert calls == []  # the handler never ran
     assert row["status"] == "queued" and row["attempts"] == 0  # attempt refunded
-    assert 1.5 < row["wait"] < 2.5  # 3000 tokens at 1500/s, plus up to 20% jitter
+    assert 1.9 < row["wait"] < 2.1  # 3000 tokens at 1500/s
     events = [r["type"] for r in conn.execute("SELECT type FROM job_events ORDER BY id")]
     assert events == ["enqueued", "claimed", "deferred"]
 
@@ -124,3 +124,40 @@ def test_fake_llm_jobs_survive_429s_and_500s(conn):
     result = conn.execute("SELECT result FROM jobs LIMIT 1").fetchone()["result"]
     assert result["model"] == "fake-llm-1"
     assert result["prompt_tokens"] + result["completion_tokens"] == 100
+
+
+def test_waiting_jobs_line_up_instead_of_stampeding(conn):
+    """Each deferred job reserves its tokens, so their wake-up times are spaced by
+    cost/rate, and a deferred job runs on its next claim without taking again."""
+    capacity, refill = ratelimit.PROVIDERS["fake-llm"]
+    ratelimit.take(conn, "provider:fake-llm", capacity, capacity, refill)  # drain it
+    for _ in range(5):
+        _llm_job(conn, 1500)
+    calls = []
+    worker = Worker({"fake_llm": lambda job, pool: calls.append(job["id"])})
+    try:
+        for job in q.claim(conn, worker.id, n=5):
+            worker.process(job)
+        waits = [r["w"] for r in conn.execute(
+            "SELECT extract(epoch FROM run_at - now()) AS w FROM jobs ORDER BY run_at")]
+        # 1, 2, 3, 4, 5 seconds: one second of refill per 1500-token job
+        assert all(abs(float(w) - (i + 1)) < 0.2 for i, w in enumerate(waits)), waits
+        conn.execute("UPDATE jobs SET run_at = now()")
+        for job in q.claim(conn, worker.id, n=5):
+            worker.process(job)  # reserved: runs without touching the bucket again
+    finally:
+        worker.pool.close()
+    assert len(calls) == 5
+    assert count("SELECT count(*) n FROM job_events WHERE type = 'deferred'") == 5
+
+
+def test_invalid_cost_fails_permanently(conn):
+    for cost in ("lots", -100):
+        job, _ = q.enqueue(conn, "fake_llm", {"provider": "fake-llm", "cost": cost, "prompt": "x"})
+    worker = Worker({"fake_llm": fake_llm})
+    try:
+        for job in q.claim(conn, worker.id, n=2):
+            worker.process(job)
+    finally:
+        worker.pool.close()
+    assert count("SELECT count(*) n FROM jobs WHERE status = 'failed'") == 2

@@ -18,13 +18,15 @@ export function ThroughputChart({ data }: { data: Point[] }) {
   const [hover, setHover] = useState<number | null>(null)
   // Fill missing minutes with zeros so the time axis is continuous.
   const byMinute = new Map(data.map((p) => [new Date(p.minute).getTime(), p]))
-  const now = Math.floor(Date.now() / 60000) * 60000
+  // Anchor to the newer of the browser clock and the server's newest minute, so a skewed
+  // client clock can't hide the latest data.
+  const now = Math.max(Math.floor(Date.now() / 60000) * 60000, ...byMinute.keys())
   const points = Array.from({ length: MINUTES }, (_, i) => {
     const t = now - (MINUTES - 1 - i) * 60000
     return { t, succeeded: byMinute.get(t)?.succeeded ?? 0, failed: byMinute.get(t)?.failed ?? 0 }
   })
   const max = Math.max(1, ...points.map((p) => p.succeeded + p.failed))
-  const ticks = [0, Math.ceil(max / 2), max]
+  const ticks = [...new Set([0, Math.ceil(max / 2), max])]
   const plotW = W - PAD.left - PAD.right, plotH = H - PAD.top - PAD.bottom
   const slot = plotW / MINUTES
   const barW = Math.min(24, slot * 0.7)
@@ -38,8 +40,8 @@ export function ThroughputChart({ data }: { data: Point[] }) {
         <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-good" /> ✓ succeeded</span>
         <span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-critical" /> ✕ failed / dead</span>
       </div>
-      <div className="relative">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img"
+      <div className="relative overflow-x-auto">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[480px]" role="img"
              aria-label={`Jobs finished per minute, last ${MINUTES} minutes`}
              onMouseLeave={() => setHover(null)}>
           {ticks.map((v) => (
@@ -60,7 +62,7 @@ export function ThroughputChart({ data }: { data: Point[] }) {
                 )}
                 {/* Hit target: the whole column slot, bigger than the mark. */}
                 <rect x={PAD.left + i * slot} y={PAD.top} width={slot} height={plotH} fill="transparent"
-                      onMouseEnter={() => setHover(i)} />
+                      onMouseEnter={() => setHover(i)} onClick={() => setHover(hover === i ? null : i)} />
               </g>
             )
           })}
@@ -72,7 +74,9 @@ export function ThroughputChart({ data }: { data: Point[] }) {
         </svg>
         {hovered && hover !== null && (
           <div className="pointer-events-none absolute top-0 rounded border border-hairline bg-white px-2 py-1 text-xs shadow"
-               style={{ left: `${((PAD.left + hover * slot) / W) * 100}%` }}>
+               style={hover < MINUTES / 2
+                 ? { left: `${((PAD.left + hover * slot) / W) * 100}%` }
+                 : { right: `${100 - ((PAD.left + (hover + 1) * slot) / W) * 100}%` }}>
             <div className="font-medium">{label(hovered.t)}</div>
             <div>✓ {hovered.succeeded} succeeded</div>
             <div>✕ {hovered.failed} failed</div>

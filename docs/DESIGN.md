@@ -40,7 +40,7 @@ A worker can stall (GC pause, overloaded host, network partition) for longer tha
 WHERE id = $id AND lease_owner = $me AND attempts = $my_attempt AND status = 'running'
 ```
 
-If that matches zero rows, the worker gets `LeaseLost` and its result is dropped. Its whole transaction rolls back, including any dependents it was about to enqueue. Including `attempts` matters: a worker *process* runs several threads, so the same `lease_owner` can reclaim the same job. `attempts` goes up on every claim, which makes it a monotonic token, like a Raft term or a ZooKeeper zxid.
+If that matches zero rows, the worker gets `LeaseLost` and its result is dropped. Its whole transaction rolls back, including any dependents it was about to enqueue. Including `attempts` matters: a worker *process* runs several threads, so the same `lease_owner` can reclaim the same job. `attempts` goes up on every claim, which makes it a monotonic token, like a Raft term or a ZooKeeper zxid. For the same reason, replaying a dead job never resets `attempts`; it raises `max_attempts` instead. Otherwise a zombie from before the replay could hold the same token as a fresh claim.
 
 ## 4. At-least-once delivery + idempotency = exactly-once effects
 
@@ -68,16 +68,18 @@ LLM providers limit tokens per minute. Each provider gets a token-bucket row (`c
 
 1. locks the bucket row with `SELECT … FOR UPDATE`, which serializes takers so the budget can't be overspent by a race;
 2. refills it lazily by `elapsed × rate` (no background process), using `clock_timestamp()` because `now()` is frozen at transaction start;
-3. takes the tokens, or **defers** the job until they will be available. Deferral refunds the attempt the claim used: waiting for budget is back-pressure, not failure.
+3. takes the tokens. If the budget is short, it **reserves** them anyway: the balance goes negative, and the job is **deferred** until its tokens will exist. Deferral refunds the attempt the claim used, because waiting for budget is back-pressure, not failure. When the job comes back for the same attempt, its tokens are already paid for, so it runs straight away.
 
-The same table also enforces the public demo's per-IP limit, so there is one mechanism instead of two, and no Redis.
+Reserving is what makes this scale. Without it, every waiting job computes the same "tokens will be back in 2 s", they all wake together, one wins, and the rest defer again: a review measured 2,037 deferrals for 19 successes. With reservations, waiters line up one `cost / rate` apart, and each job is deferred at most once per attempt.
+
+The same table also enforces the public demo's limits (per IP or IPv6 /64, plus a global cap), so there is one mechanism instead of two, and no Redis. Those API limits don't reserve: a refused request spends nothing.
 
 ## 7. DAGs
 
 Each task run is an ordinary job, so tasks get leases, retries, fencing and the DLQ for free.
 
 - A `dag_run` is unique per `(dag, logical_date)`. Creating a run twice is a no-op, which makes **backfills idempotent** and makes running two schedulers harmless.
-- When a task succeeds, its ready dependents are enqueued **in the same transaction** as the completion. A crash can't leave a finished task whose dependents never start.
+- When a task succeeds, every task whose dependencies have all succeeded and that doesn't exist yet is enqueued **in the same transaction** as the completion. A crash can't leave a finished task whose dependents never start. It checks every task, not just the finished task's children: if one branch failed the run while another branch kept running, the children of that other branch must still start once the failed task is replayed.
 - **The fan-in race:** two parents of the same child can finish at the same moment, each unable to see the other's uncommitted success, so neither enqueues the child. Fix: lock the `dag_runs` row after marking the task succeeded. Under READ COMMITTED, the waiting transaction's next statement sees the other's commit. The child's idempotency key (`dag:<run>:<task>`) is a second guard.
 - Dependencies must be declared before the tasks that use them, so cycles can't be expressed.
 
@@ -91,6 +93,7 @@ Each task run is an ordinary job, so tasks get leases, retries, fencing and the 
 - **Connections:** each worker holds a pool. Past a few dozen workers you need PgBouncer (transaction pooling breaks `LISTEN`, so the listener would need its own direct connection).
 - **Table growth:** finished jobs and events are kept forever. A real deployment needs a retention job (delete or partition by month).
 - **No per-tenant fairness** inside a queue: priority is strict, and a flood of urgent jobs can starve others.
+- **DAG changes and in-flight runs:** a run records its task count when it is created. Deploy a changed DAG only after its running runs have finished (or replay them afterwards).
 - **Use Temporal** when workflows are long-lived, code-defined and stateful (durable timers, signals, sagas over weeks), and you want history replay and versioning built in.
 - **Use Kafka** (or similar) for high-volume event streams: hundreds of thousands of messages per second, ordered partitions, many consumers replaying the same log.
 

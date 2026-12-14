@@ -174,3 +174,46 @@ def test_scheduler_tick_creates_each_run_once(conn):
         assert later == [datetime(2024, 1, 1, 12, 10, tzinfo=UTC)]
     finally:
         del dags.REGISTRY["t_cron"]
+
+
+# --- branch failure + replay: A -> B, A -> C -> D ---
+branchy = dags.DAG("t_branchy", schedule="@daily")
+branch_fail = {"value": True}
+
+
+@branchy.task()
+def start(ctx):
+    return None
+
+
+@branchy.task(deps=["start"])
+def fragile(ctx):
+    if branch_fail["value"]:
+        raise q.Permanent("broken")
+
+
+@branchy.task(deps=["start"])
+def slow_branch(ctx):
+    time.sleep(0.3)  # still running when `fragile` fails the run
+
+
+@branchy.task(deps=["slow_branch"])
+def after_slow(ctx):
+    return None
+
+
+def test_replay_after_branch_failure_finishes_the_whole_run(conn):
+    """A sibling that succeeds while the run is failed must not strand its children:
+    after replaying the failed task, the run has to reach succeeded."""
+    branch_fail["value"] = True
+    run, _ = dags.create_run(conn, branchy, DAY1)
+    with running_worker(HANDLERS, concurrency=4):
+        wait_until(lambda: count("SELECT count(*) n FROM jobs WHERE task_name = 'slow_branch'"
+                                 " AND status = 'succeeded'") == 1)
+        assert _run_status(conn, run["id"]) == "failed"
+        branch_fail["value"] = False
+        job_id = conn.execute("SELECT id FROM jobs WHERE task_name = 'fragile'").fetchone()["id"]
+        q.replay(conn, job_id)
+        wait_until(_settled(conn, run["id"]))
+    assert _run_status(conn, run["id"]) == "succeeded"
+    assert count("SELECT count(*) n FROM jobs WHERE task_name = 'after_slow'") == 1

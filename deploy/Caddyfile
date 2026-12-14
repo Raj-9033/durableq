@@ -2,6 +2,11 @@
 {$DOMAIN} {
 	encode gzip
 
+	# Reject large bodies at the edge (the API also enforces 64 KB).
+	request_body {
+		max_size 64KB
+	}
+
 	# Metrics are scraped inside the Docker network (Alloy); don't serve them publicly.
 	handle /metrics {
 		respond 404

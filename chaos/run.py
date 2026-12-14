@@ -37,6 +37,8 @@ def main() -> None:
     p.add_argument("--concurrency", type=int, default=8)
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--kill-every", default="1.0,3.0", help="min,max seconds between kills")
+    p.add_argument("--deadline", type=float, default=600,
+                   help="seconds before giving up; jobs still unfinished then count as lost")
     args = p.parse_args()
     rng = random.Random(args.seed)
     kill_lo, kill_hi = (float(x) for x in args.kill_every.split(","))
@@ -57,8 +59,9 @@ def main() -> None:
 
     workers = [start(i) for i in range(args.workers)]
     kills, started = 0, time.monotonic()
+    deadline = started + args.deadline
     try:
-        while _remaining(url):
+        while _remaining(url) and time.monotonic() < deadline:
             time.sleep(rng.uniform(kill_lo, kill_hi))
             i = rng.randrange(args.workers)
             workers[i].send_signal(signal.SIGKILL)  # no cleanup, no goodbye: a real crash
@@ -100,12 +103,13 @@ def main() -> None:
         """).fetchone()
 
     checks = {
-        "every job accounted for (succeeded or dead)": r["lost"] == 0 and
-            r["succeeded"] + r["dead"] == args.jobs,
-        f"side effects == {args.jobs}": r["effects"] == args.jobs,
-        "0 duplicate effects": r["jobs_with_duplicate_effects"] == 0,
-        "every job has its effect": r["jobs_without_effect"] == 0,
-        "workers really were killed mid-job (leases expired)": r["leases_expired"] > 0,
+        f"every job finished within {args.deadline:.0f} s (none lost or stuck)": r["lost"] == 0
+            and r["succeeded"] + r["dead"] == args.jobs,
+        "every job has exactly one side effect": r["jobs_without_effect"] == 0
+            and r["effects"] == args.jobs and r["jobs_with_duplicate_effects"] == 0,
+        "crashes really happened mid-job (leases expired)": r["leases_expired"] > 0,
+        "at-least-once delivery really re-ran a finished effect (idempotency was exercised)":
+            r["duplicate_effects_prevented"] > 0,
     }
     write_results(args, r, kills, elapsed, checks)
     sys.exit(0 if all(checks.values()) else 1)
@@ -160,9 +164,17 @@ a fresh one starts. Lease: {LEASE} s, heartbeat every lease/3, reaper every 0.5 
 
 {check_lines}
 
-"Duplicate effects prevented" counts jobs whose effect had already been written by an
-attempt that was then killed before it could complete; the job ran again (at-least-once
-delivery), and the second write was a no-op because of the unique idempotency key.
+How to read this:
+
+- **The liveness check can fail**: jobs still queued or running at the deadline are
+  reported as lost and the script exits 1.
+- **"Exactly one side effect" is enforced by the schema** (the idempotency key is unique),
+  so on its own it proves nothing about the queue. What the test shows is that the
+  situation it guards against really happened: "duplicate effects prevented" counts jobs
+  whose effect was already written by an attempt that was then killed before completing.
+  The job ran again (at-least-once delivery) and the second write was a no-op.
+- `SIGKILL` doesn't create zombie workers (a killed process can't write again). Fencing
+  against zombies is covered by the unit tests in `tests/test_leases.py`.
 
 ## Environment
 

@@ -108,10 +108,35 @@ def test_replay_dead_job(conn):
     [job] = q.claim(conn, "w1")
     q.fail(conn, job, "w1", "boom")
     replayed = q.replay(conn, job["id"])
-    assert replayed["status"] == "queued" and replayed["attempts"] == 0
+    assert replayed["status"] == "queued"
+    assert (replayed["attempts"], replayed["max_attempts"]) == (1, 2)  # fresh budget of 1
     assert q.replay(conn, job["id"]) is None  # only dead/failed jobs can be replayed
     [again] = q.claim(conn, "w1")
+    assert again["attempts"] == 2  # attempts never go back down: it's the fencing token
     q.complete(conn, again, "w1")
+
+
+def test_replay_does_not_reissue_a_zombies_fencing_token(conn):
+    """Zombie holds attempt 1, gets reaped to dead, job is replayed and re-claimed by the
+    same worker id: the zombie must still be rejected."""
+    q.enqueue(conn, "k", max_attempts=1)
+    [zombie] = q.claim(conn, "w1")
+    _expire(conn, zombie["id"])
+    assert reap(conn)[0]["status"] == "dead"
+    q.replay(conn, zombie["id"])
+    [fresh] = q.claim(conn, "w1")
+    with pytest.raises(q.LeaseLost):
+        q.complete(conn, zombie, "w1", {"by": "zombie"})
+    assert q.complete(conn, fresh, "w1", {"by": "fresh"})["result"] == {"by": "fresh"}
+
+
+def test_error_while_recording_success_fails_the_job_instead_of_stranding_it(conn):
+    from datetime import datetime
+    q.enqueue(conn, "bad_result", max_attempts=1)
+    with running_worker({"bad_result": lambda job, pool: {"at": datetime.now()}}):
+        wait_until(lambda: count("SELECT count(*) n FROM jobs WHERE status = 'dead'") == 1)
+    row = conn.execute("SELECT lease_owner, last_error FROM jobs").fetchone()
+    assert row["lease_owner"] is None and "not JSON serializable" in row["last_error"]
 
 
 def test_worker_runs_retries_and_dead_letters(conn):

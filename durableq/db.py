@@ -20,5 +20,6 @@ def make_pool(min_size: int = 1, max_size: int = 10, autocommit: bool = False) -
         min_size=min_size,
         max_size=max_size,
         kwargs={"row_factory": dict_row, "autocommit": autocommit},
+        check=ConnectionPool.check_connection,  # drop dead connections after a DB restart
         open=True,
     )

@@ -20,6 +20,7 @@ export function Dlq() {
       </p>
       <ErrorBox error={dead.error} />
       <ErrorBox error={replayError} />
+      {dead.data?.length === 100 && <p className="mb-2 text-xs text-ink-2">Showing the newest 100 dead jobs.</p>}
       {dead.isLoading ? <Loading /> : (
         <Table head={['Job', 'Kind', 'Attempts', 'Died', 'Last error', '']} empty={!dead.data?.length}>
           {(dead.data ?? []).map((j) => (

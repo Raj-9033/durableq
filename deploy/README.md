@@ -45,7 +45,7 @@ You'll need: a GitHub repo with this code, and an SSH key (`ssh-keygen -t ed2551
 On the VM:
 
 ```bash
-git clone https://github.com/<you>/durableq.git && cd durableq/deploy
+git clone https://github.com/Raj-9033/durableq.git && cd durableq/deploy
 cp .env.example .env
 openssl rand -hex 24      # run twice: one value for POSTGRES_PASSWORD, one for ADMIN_TOKEN
 nano .env                 # set POSTGRES_PASSWORD, ADMIN_TOKEN, DOMAIN, CORS_ORIGINS
@@ -73,7 +73,7 @@ Updates: `git pull && docker compose -f docker-compose.prod.yml up -d --build`. 
 2. **Root Directory:** `dashboard`. Framework preset: **Vite** (build `npm run build`, output `dist`).
 3. **Environment variables:**
    - `VITE_API_URL` = `https://durableq-api.duckdns.org`
-   - `VITE_REPO_URL` = `https://github.com/<you>/durableq` (optional footer link)
+   - `VITE_REPO_URL` = `https://github.com/Raj-9033/durableq` (optional footer link)
 4. Deploy, then put the resulting URL (e.g. `https://durableq.vercel.app`) into `CORS_ORIGINS` on the VM and restart the stack (section 3).
 5. Open the dashboard and press **Run demo**. To use DLQ replay, paste your `ADMIN_TOKEN` into the token field (it stays in your browser only).
 

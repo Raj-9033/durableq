@@ -40,7 +40,9 @@ services:
     <<: *app
     # Trust X-Forwarded-For from Caddy so the per-IP demo limit sees real client IPs.
     # The API port is not published, so only Caddy can send it these headers.
-    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips=*
+    # One process: each uvicorn worker would keep its own Prometheus counters, and scrapes
+    # would alternate between them. Sync routes already run in a threadpool.
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*
 
   worker:
     <<: *app
@@ -50,6 +52,7 @@ services:
       METRICS_PORT: "9100"
     volumes: [etldata:/app/data]
     deploy: { replicas: 2 }
+    stop_grace_period: 60s  # SIGTERM lets in-flight jobs finish; don't kill them at 10 s
 
   scheduler:
     <<: *app

@@ -14,9 +14,16 @@ PROVIDERS: dict[str, tuple[float, float]] = {
 }
 
 
-def take(conn: Connection, key: str, cost: float, capacity: float, refill_per_sec: float) -> float:
+def take(conn: Connection, key: str, cost: float, capacity: float, refill_per_sec: float,
+         *, reserve: bool = False) -> float:
     """Try to take `cost` tokens. Returns 0 if taken, otherwise the seconds until enough
-    tokens will have refilled (nothing is taken in that case)."""
+    tokens will have refilled.
+
+    reserve=False (API limits): a short take spends nothing.
+    reserve=True (job budgets): a short take spends anyway, pushing the balance negative,
+    and the returned wait is when this caller's tokens will exist. Each waiter then lines up
+    behind the previous ones instead of all of them waking at the same moment and retrying
+    (a stampede: one succeeds, the rest defer again, over and over)."""
     if cost > capacity:
         raise ValueError(f"cost {cost} exceeds bucket capacity {capacity} for {key}")
     with conn.transaction():
@@ -37,7 +44,7 @@ def take(conn: Connection, key: str, cost: float, capacity: float, refill_per_se
         ).fetchone()
         tokens = min(capacity, b["tokens"] + float(b["elapsed"]) * refill_per_sec)
         wait = 0.0 if tokens >= cost else (cost - tokens) / refill_per_sec
-        if wait == 0:
+        if wait == 0 or reserve:
             tokens -= cost
         conn.execute(
             "UPDATE rate_buckets SET tokens = %s, updated_at = clock_timestamp() WHERE key = %s",
