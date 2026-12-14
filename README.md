@@ -2,7 +2,9 @@
 
 **Durable, idempotent background execution on plain PostgreSQL:** leases, heartbeats, retries with backoff, dead-letter queue, per-provider rate budgets and DAG workflows with idempotent backfills, proven with load and chaos tests.
 
-**Live demo:** _coming soon_ (dashboard + API) · [Design notes](docs/DESIGN.md)
+**Live demo:** [durableq.vercel.app](https://durableq.vercel.app) (dashboard) · [API docs](https://durableq-api.onrender.com/docs) · [Design notes](docs/DESIGN.md)
+
+> The demo runs on free tiers (Render + Neon + Vercel). If nobody has used it for a while, the first load takes about a minute while the server wakes up.
 
 <!-- Demo GIF: record the dashboard (Run demo -> jobs -> DAG graph -> DLQ replay) and save as docs/demo.gif -->
 <!-- ![DurableQ dashboard](docs/demo.gif) -->
