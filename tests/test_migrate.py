@@ -35,7 +35,7 @@ def test_adopts_alembic_schema_without_rerunning(scratch_url):
     with psycopg.connect(scratch_url) as c:
         # Simulate a 1.0 database: schema up to 0002 applied by Alembic, no tracking table.
         with c.transaction():
-            for v, sql in migrations()[:2]:
+            for _, sql in migrations()[:2]:
                 c.execute(sql)
             c.execute("CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)")
             c.execute("INSERT INTO alembic_version VALUES ('0002')")
