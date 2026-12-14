@@ -152,3 +152,15 @@ def test_ipv6_clients_share_a_bucket_per_64():
         return SimpleNamespace(client=SimpleNamespace(host=host))
     assert _client_key(req("2001:db8:1:2::1")) == _client_key(req("2001:db8:1:2:ffff::9"))
     assert _client_key(req("203.0.113.7")) == "203.0.113.7"
+
+
+def test_embedded_mode_runs_jobs_and_cron_inside_the_api(monkeypatch, conn):
+    """Single-process mode for free hosting: the API process also works the queue."""
+    from tests.conftest import count, wait_until
+    monkeypatch.setenv("ADMIN_TOKEN", "test-token")
+    monkeypatch.setenv("EMBEDDED_WORKER_CONCURRENCY", "2")
+    with TestClient(app) as c:
+        job = c.post("/jobs", json={"kind": "noop"}, headers=ADMIN).json()
+        wait_until(lambda: c.get(f"/jobs/{job['id']}").json()["status"] == "succeeded")
+        # the scheduler thread created the always-on demo DAG's run
+        wait_until(lambda: count("SELECT count(*) n FROM dag_runs WHERE dag = 'llm_digest'") >= 1)

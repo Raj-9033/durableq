@@ -12,7 +12,7 @@ Airflow's catchup=False); use backfill for that.
 import argparse
 import importlib
 import logging
-import time
+import threading
 from datetime import UTC, datetime
 
 from croniter import croniter
@@ -41,6 +41,18 @@ def tick(conn: Connection, now: datetime | None = None) -> list[dict]:
             log.info("created run %s for %s @ %s", run["id"], d.name, due.isoformat())
             created.append(run)
     return created
+
+
+def run_loop(pool, every: float = 10.0, stop: threading.Event | None = None) -> None:
+    """Tick every `every` seconds until `stop` is set (forever if None)."""
+    stop = stop or threading.Event()
+    while not stop.is_set():
+        try:
+            with pool.connection() as conn:
+                tick(conn)
+        except Exception:
+            log.exception("tick failed")
+        stop.wait(every)
 
 
 def _date(s: str) -> datetime:
@@ -72,13 +84,7 @@ def main() -> None:
                   f"  {r['id']}")
         return
 
-    while True:
-        try:
-            with pool.connection() as conn:
-                tick(conn)
-        except Exception:
-            log.exception("tick failed")
-        time.sleep(args.every)
+    run_loop(pool, args.every)
 
 
 if __name__ == "__main__":

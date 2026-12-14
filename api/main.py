@@ -6,12 +6,18 @@ Public demo safety:
 - everything that writes otherwise (enqueue, replay, backfill) needs `Authorization:
   Bearer $ADMIN_TOKEN`; with no ADMIN_TOKEN set, those endpoints are disabled;
 - CORS allows only the dashboard origin(s) in CORS_ORIGINS.
+
+EMBEDDED_WORKER_CONCURRENCY=N runs a worker (N handler threads) and the cron scheduler
+inside this process. For single-service free hosting (e.g. Render's free tier, 512 MB);
+the normal deployment runs workers and the scheduler as separate processes.
 """
 
 import importlib
 import ipaddress
+import logging
 import os
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -26,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from durableq import dag as dags
 from durableq import queue as q
-from durableq import ratelimit
+from durableq import ratelimit, scheduler
 from durableq.db import make_pool
 from durableq.metrics import QueueDepthCollector
 
@@ -41,15 +47,44 @@ STATS_TTL_SECONDS = 2.0
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    importlib.import_module(os.environ.get("APP_MODULE", "examples.app"))  # registers DAGs
+    app_module = importlib.import_module(os.environ.get("APP_MODULE", "examples.app"))
     # Autocommit: every write is committed before the response goes out (a pooled
     # connection would otherwise commit only when the dependency exits).
     app.state.pool = make_pool(max_size=10, autocommit=True, check=True)
     collector = QueueDepthCollector(app.state.pool)
     REGISTRY.register(collector)
+    embedded = _start_embedded(app_module, int(os.environ.get("EMBEDDED_WORKER_CONCURRENCY", 0)))
     yield
+    if embedded:
+        embedded()
     REGISTRY.unregister(collector)
     app.state.pool.close()
+
+
+def _start_embedded(app_module, concurrency: int):
+    """Start a worker and the scheduler on background threads; return a stop function."""
+    if concurrency <= 0:
+        return None
+    from durableq.worker import Worker  # imported here: only this mode needs it
+
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    worker = Worker(app_module.HANDLERS, concurrency=concurrency)
+    sched_pool, stop = make_pool(max_size=1), threading.Event()
+    threads = [threading.Thread(target=worker.run, name="worker", daemon=True),
+               threading.Thread(target=scheduler.run_loop, args=(sched_pool, 10.0, stop),
+                                name="scheduler", daemon=True)]
+    for t in threads:
+        t.start()
+
+    def shutdown() -> None:
+        stop.set()
+        worker.stop()  # in-flight jobs finish; anything cut off is re-run after its lease
+        for t in threads:
+            t.join(timeout=30)
+        worker.pool.close()
+        sched_pool.close()
+    return shutdown
 
 
 # max_body_size: FastAPI reads the body before running dependencies (including the admin

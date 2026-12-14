@@ -45,7 +45,12 @@ export function Card({ title, children, actions }: { title?: string; children: R
 
 export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null
-  const msg = error instanceof ApiError ? `${error.status}: ${error.message}` : String(error)
+  // fetch() itself failed (no HTTP response): on the free demo the server is asleep.
+  const msg = error instanceof ApiError
+    ? `${error.status}: ${error.message}`
+    : error instanceof TypeError
+      ? "Can't reach the API. The free demo server sleeps when idle and takes about a minute to wake up; this page keeps retrying."
+      : String(error)
   return <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-800">{msg}</p>
 }
 

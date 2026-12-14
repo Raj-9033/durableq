@@ -1,0 +1,26 @@
+# Render Blueprint: free, card-free deployment of the API with an embedded worker and
+# scheduler. Database: Neon (free Postgres). Dashboard: Vercel. See deploy/README.md.
+services:
+  - type: web
+    name: durableq-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerCommand: ./deploy/render-start.sh
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL          # Neon *direct* (non-pooled) connection string
+        sync: false
+      - key: CORS_ORIGINS          # the Vercel dashboard URL
+        sync: false
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: EMBEDDED_WORKER_CONCURRENCY
+        value: "2"
+      - key: ETL_DUCKDB_MEMORY     # free instance has 512 MB; the ETL peaks ~190 MB
+        value: 128MB
+      - key: ETL_DUCKDB_THREADS
+        value: "1"
+      - key: DATA_DIR              # ephemeral on the free plan: the ETL re-downloads after a restart
+        value: /app/data

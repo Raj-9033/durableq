@@ -1,12 +1,59 @@
 # Deploying DurableQ for $0
 
+Two ways, both free:
+
+| | **A. Neon + Render + Vercel** (no card) | **B. One VM** (Oracle Cloud Always Free) |
+|---|---|---|
+| Database | Neon free Postgres | Postgres in Docker on the VM |
+| API, worker, scheduler | One Render free web service, worker and scheduler embedded in the API process | Separate containers: API, 2 workers, scheduler, Caddy |
+| Always on? | No: sleeps after ~15 min idle, wakes in ~1 min on the next request | Yes |
+| Card needed | No | Yes (verification) |
+
+Free-tier limits and policies change. **Check the current numbers in each provider's console before you start.**
+
+---
+
+## A. Neon + Render + Vercel (no card)
+
+Tested under the same limits as Render's free instance (512 MB RAM, 0.1 CPU): the demo, including the NYC taxi ETL, finishes in about 35 s and peaks around 190 MB.
+
+### A1. Database: Neon
+1. Sign up at https://neon.tech (GitHub login works) and create a project. Region: **AWS Asia Pacific (Singapore)**, next to the Render region below.
+2. Open **Connect**, turn **Connection pooling off**, and copy the connection string. It looks like `postgresql://user:password@ep-....ap-southeast-1.aws.neon.tech/neondb?sslmode=require`.
+   The direct (non-pooled) string matters: workers use `LISTEN/NOTIFY`, which a transaction pooler doesn't support.
+3. Don't paste it anywhere public. It goes into Render in the next step.
+
+### A2. API: Render
+1. Sign up at https://render.com with GitHub and allow access to the `durableq` repo.
+2. **New → Blueprint**, pick the repo. Render reads `render.yaml` and proposes the `durableq-api` web service (free plan, Singapore).
+3. Fill the two secret values it asks for:
+   - `DATABASE_URL`: the Neon string from A1.
+   - `CORS_ORIGINS`: your Vercel URL (A3). If you don't know it yet, use `https://durableq.vercel.app` and fix it later under **Environment**.
+   `ADMIN_TOKEN` is generated for you: find it under **Environment** when you need it (DLQ replay, backfill).
+4. **Apply**. The first build takes a few minutes. Migrations run on every start (`deploy/render-start.sh`).
+5. Check: `https://<your-service>.onrender.com/healthz` returns `{"ok":true}`, and `/docs` shows the API.
+
+### A3. Dashboard: Vercel
+1. https://vercel.com → sign up with GitHub → **Add New → Project** → import `durableq`.
+2. **Root Directory:** `dashboard`. Framework: Vite.
+3. **Environment variables:** `VITE_API_URL` = `https://<your-service>.onrender.com`, and optionally `VITE_REPO_URL` = `https://github.com/Raj-9033/durableq`.
+4. **Deploy.** Put the resulting URL into Render's `CORS_ORIGINS` if it differs from what you entered; Render redeploys on save.
+5. Open the dashboard and press **Run demo**. After an idle period the first load waits for the API to wake (about a minute); the page says so and keeps retrying.
+
+### Notes for this setup
+- **Sleep:** while anyone has the dashboard open it polls every 2 s, so the API stays awake and jobs and cron run. When nobody is looking, everything sleeps, including the 10-minute demo DAG.
+- **Disk is ephemeral:** ETL output is lost on restart and the ETL downloads the month again next time.
+- **Metrics:** `/metrics` is served by the API itself; there is no Caddy in front to hide it. It exposes counters only.
+
+---
+
+# B. One VM (Oracle Cloud Always Free)
+
 Target layout:
 
 - **API + 2 workers + scheduler + Postgres + Caddy (HTTPS)** on one free VM, run by `deploy/docker-compose.prod.yml`.
 - **Dashboard** as a static site on Vercel's free (Hobby) plan.
 - **Metrics** (optional) to Grafana Cloud's free tier via Grafana Alloy.
-
-Free-tier limits and policies change. **Check the current numbers in each provider's console before you start**; nothing below depends on exact limits beyond "a small VM with a few GB of RAM".
 
 You'll need: a GitHub repo with this code, and an SSH key (`ssh-keygen -t ed25519` if you don't have one).
 
