@@ -6,8 +6,9 @@
 
 > The demo runs on free tiers (Render + Neon + Vercel). If nobody has used it for a while, the first load takes about a minute while the server wakes up.
 
-<!-- Demo GIF: record the dashboard (Run demo -> jobs -> DAG graph -> DLQ replay) and save as docs/demo.gif -->
-<!-- ![DurableQ dashboard](docs/demo.gif) -->
+![DurableQ dashboard: Run demo enqueues 20 simulated LLM jobs and two DAG runs; the workers drain them, and a DAG run shows its fan-out/fan-in graph](docs/demo.gif)
+
+**Used by [GSTPilot](https://github.com/Raj-9033/gstpilot)** ([live](https://gstpilot-phi.vercel.app)), an AI agent for GST invoice reconciliation: each invoice is a DurableQ job enqueued in the same transaction as the invoice row, Claude API calls are paced by a DurableQ rate budget, the eval runs as DurableQ DAGs, and the worker runs embedded on a free 512 MB instance. DurableQ v1.1.0 (`durableq.migrate`, a library-only wheel, `durableq.embedded`) was made for it.
 
 ## Results
 
@@ -156,6 +157,10 @@ bench/ chaos/ tests/ deploy/ docs/
 ## Data credit
 
 The ETL demo uses the [NYC Taxi & Limousine Commission trip record data](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page) (yellow taxi, January 2024), published by the City of New York. No other external data is used; the LLM provider is simulated.
+
+## How I built this
+
+I designed DurableQ and made the decisions in [docs/DESIGN.md](docs/DESIGN.md); I used **Claude Code as an AI pair programmer** for implementation. Every claim is backed by something you can re-run: the test suite on real Postgres, the k6 benchmark and the `SIGKILL` chaos test with their scripts in `bench/` and `chaos/`, and a review pass before release.
 
 ## License
 
